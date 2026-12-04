@@ -15,12 +15,15 @@ Compose reads `.env`; it supplies the same application environment to web and wo
 | `MAX_DURATION_SECONDS` | `7200` | Audio duration limit. |
 | `TRUST_PROXY` | Empty | Comma-separated trusted proxy IPs/subnets. Leave empty for direct access; do not trust arbitrary forwarded headers. |
 | `GEOIP_DATABASE` | Empty | Container path to an operator-supplied GeoIP City MMDB file. Lookups stay local; missing information stays unknown. |
+| `APPLE_APP_ID` | Empty | Optional Apple application identifier, composed of the team ID and signed iOS bundle identifier. Enables association metadata for this installation. |
 
 For geolocation, a file at `data/audio/GeoLite2-City.mmdb` is available as `/data/audio/GeoLite2-City.mmdb`. Obtain and update it under the provider's terms, and restart web after replacing it. The database is not bundled.
 
 Outside Compose, supply `DATABASE_URL`, `APP_URL`, and `DATA_DIR` explicitly to both roles. `DATA_DIR` defaults to `data/audio`; the production server's `PORT` defaults to `3000`. Compose sets the database connection internally and mounts `DATA_DIR` at `/data/audio`. Its database has no host port.
 
 A phone cannot use the host's localhost address. Point an HTTPS origin at the installation and configure `APP_URL` before enrolling passkeys. Ensure proxy upload-size and timeout limits accommodate the configured uploads and first-time MP3 preparation.
+
+For Universal Links, configure `APPLE_APP_ID` on the web service and add the installation hostname to the signed app's `applinks:` entitlement. Serve `/.well-known/apple-app-site-association` on the same HTTPS origin without a redirect. The response declares the music and invitation paths and the app's `webcredentials` association. To enable direct native passkey sign-in, include the matching `webcredentials:` entitlement and configure the same hostname in the iOS build. Other installations can use the site's explicit app links and system browser passkey sign-in without a domain entitlement.
 
 ## Accounts and recovery
 

@@ -1,4 +1,5 @@
 import { streamResponse } from "../server/audio-stream";
+import { nativePcmResponse } from "../server/native-pcm";
 import { demoWavAvailable } from "../server/download";
 import { downloadDetails } from "../server/download-details";
 import { rejectPreviewMutation } from "../server/preview";
@@ -8,11 +9,22 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { downloadDemo } from "../server/demo-download";
-import { sameOrigin } from "../server/security";
+import { hash, sameOrigin } from "../server/security";
 import { limitedBody } from "../server/request";
 import { versionAccess } from "../server/access";
 import { dataDir } from "../server/config";
-export async function loader({ request, params }: LoaderFunctionArgs) {
+export function loader(args: LoaderFunctionArgs) {
+  return loadMedia(args, false);
+}
+
+export function nativeLoader(args: LoaderFunctionArgs) {
+  return loadMedia(args, true);
+}
+
+async function loadMedia(
+  { request, params }: LoaderFunctionArgs,
+  native: boolean,
+) {
   const query = new URL(request.url).searchParams;
   const { version, owner, link, track } = await versionAccess(
     request,
@@ -46,7 +58,27 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const file = version.playback;
   if (!file || version.state !== "ready")
     throw new Response("Audio file missing", { status: 404 });
+  const expectedSource = query.get("source");
+  if (
+    expectedSource !== null &&
+    (!version.original || expectedSource !== hash(version.original))
+  )
+    throw new Response(
+      "Audio has changed. Reload this version and try again.",
+      { status: 409 },
+    );
   const directory = dataDir();
+  if (
+    native &&
+    version.metadata?.mime === "audio/ogg" &&
+    !query.has("stream")
+  ) {
+    if (expectedSource === null)
+      throw new Response("The current source revision is required.", {
+        status: 400,
+      });
+    return nativePcmResponse(request, directory, file);
+  }
   const streamed = await streamResponse(request, directory, file);
   if (streamed) return streamed;
   const path = join(directory, file);
@@ -57,7 +89,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     "Cache-Control": "private, no-cache",
     "X-Content-Type-Options": "nosniff",
   });
-  const etag = '"' + version.original + ":playback:" + size + '"';
+  const sourceTag =
+    native && version.original ? hash(version.original) : version.original;
+  const etag = '"' + sourceTag + ":playback:" + size + '"';
   headers.set("ETag", etag);
   // Authorization runs before conditional responses so cached bytes never bypass a revoked link.
   if (

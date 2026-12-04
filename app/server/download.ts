@@ -1,6 +1,9 @@
+import { Readable } from "node:stream";
 import { eq } from "drizzle-orm";
+import { ZipFile } from "yazl";
 import { removeAudioFiles } from "./audio-files";
 import { db } from "./db";
+import { zipDisposition } from "./release-filenames";
 import { releaseTracks, versions } from "./schema";
 import type { DownloadFormat } from "../domain/download-details";
 import {
@@ -15,6 +18,46 @@ export {
   encodeFlac,
   probeDownload,
 } from "./audio-exports";
+
+export async function streamDownloadZip(
+  folder: string,
+  files: { path: string; name: string }[],
+  infoFilename: string,
+  info: string,
+) {
+  const zip = new ZipFile();
+  const output = zip.outputStream as Readable;
+  zip.on("error", (error) => output.destroy(error));
+  for (const file of files)
+    zip.addFile(file.path, file.name, { compress: false });
+  const infoEntry = `${folder}/${infoFilename}`;
+  zip.addBuffer(Buffer.from(info), infoEntry, { compress: false });
+
+  const headers = new Headers({
+    "Content-Type": "application/zip",
+    "Content-Disposition": zipDisposition(folder),
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  // yazl 3.3.1's size estimate can count a ZIP64 end record once the central
+  // directory reaches 64 KiB, even when it won't write one. Bound the estimate
+  // with the maximum entry overhead (fixed header, timestamp and ZIP64 fields).
+  const maximumDirectorySize = [
+    ...files.map((file) => file.name),
+    infoEntry,
+  ].reduce((size, name) => size + 83 + Buffer.byteLength(name), 0);
+  if (maximumDirectorySize < 0xffff) {
+    const bytes = await new Promise<number>((resolve, reject) => {
+      output.once("error", reject);
+      zip.end(undefined, (length = -1) => resolve(length));
+    });
+    if (Number.isSafeInteger(bytes) && bytes > 0)
+      headers.set("Content-Length", String(bytes));
+  } else {
+    zip.end();
+  }
+  return new Response(Readable.toWeb(output) as ReadableStream, { headers });
+}
 
 function encodeDownload(
   directory: string,

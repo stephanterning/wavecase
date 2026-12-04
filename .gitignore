@@ -9,3 +9,8 @@ coverage/
 data/
 *.log
 .react-router/
+
+# Local Xcode signing and editor state
+ios/Signing.local.xcconfig
+xcuserdata/
+DerivedData/
