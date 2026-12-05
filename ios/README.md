@@ -4,7 +4,7 @@ Open `Wavecase.xcodeproj` and select the shared Wavecase scheme. The target runs
 
 ## Simulator and device builds
 
-Use Xcode 26.1 or later to build the app. The standard iOS simulator runtime supports routine iPhone and iPad checks. For Duo verification, use a compatible Xcode release and install the device-specific runtime in Xcode Settings under Components. Build without signing for simulator verification:
+Use Xcode 26.1 or later to build the app. Reuse a single iPhone 17 Pro simulator and its installed iOS runtime for simulator verification. Build without signing:
 
 ```sh
 xcodebuild -project ios/Wavecase.xcodeproj -scheme Wavecase \
@@ -14,7 +14,7 @@ xcodebuild -project ios/Wavecase.xcodeproj -scheme Wavecase \
 
 Reuse the project's Derived Data directory across routine builds and tests. Keep signed TestFlight archives separately so their debug symbols remain available.
 
-Select a simulator in Xcode and run the app to test interactions. Use an HTTPS test installation with valid trust for passkeys and protected audio. Device-specific playback behavior, including the lock screen, Bluetooth, audio interruptions and background transfers, requires a physical iPhone. Check compact iPhone, resizable iPad and iPhone Duo with the same test data, including retaining the selected demo/version and current playback while resizing.
+Select the iPhone 17 Pro simulator in Xcode and run the app to test interactions. Use an HTTPS test installation with valid trust for passkeys and protected audio. Device-specific playback behavior, including the lock screen, Bluetooth, audio interruptions and background transfers, requires a physical iPhone.
 
 ### Isolated QA builds
 
@@ -30,13 +30,13 @@ npm run db:migrate
   ios/Wavecase/Assets.xcassets/AppIcon.appiconset/Wavecase.png
 ```
 
-Build and run the server with `APP_URL` set to the HTTPS loopback URL served by your local TLS proxy. Trust its development CA in the dedicated simulator's keychain. Add the same URL to the generated fixture and pass the fixture to the XCTest runner:
+Build and run the server with `APP_URL` set to the HTTPS loopback URL served by your local TLS proxy. Trust its development CA in the iPhone 17 Pro simulator's keychain. Add the same URL to the generated fixture and pass the fixture to the XCTest runner:
 
 ```sh
 export TEST_RUNNER_WAVECASE_FIXTURE="$(jq --arg origin 'https://localhost:39138' \
   '. + {origin: $origin}' /tmp/wavecase-fixture.json)"
 xcodebuild -project ios/Wavecase.xcodeproj -scheme Wavecase \
-  -destination 'id=SIMULATOR_UDID' -parallel-testing-enabled NO \
+  -destination 'id=IPHONE_17_PRO_UDID' -parallel-testing-enabled NO \
   CODE_SIGN_IDENTITY=- test
 ```
 
@@ -47,7 +47,7 @@ Use the fixture only on loopback. Its temporary bearer bootstraps the owner flow
 - On a signed build, sign in with a passkey on both an associated host and a separate installation. Check Universal Links from another app and the explicit Open in Wavecase action on the unassociated site. Open a shared demo without signing in.
 - On a physical iPhone, verify the Lock Screen, Control Center and AirPods while playing a demo and a public release. Check displayed position and metadata, play/pause, seek, release queue navigation, repeat one and return to the in-app player.
 - Let a protected track run locked for at least six minutes. Interrupt it, change audio routes, and disconnect and restore the network. Record any audible gaps, recovery time and memory use. Compare a repeat boundary and a position-preserving version switch against a continuous reference track. Repeat the switch with an unavailable destination while the source plays.
-- Resize the iPad window and switch between the iPhone Duo displays with playback running and a draft editor open. Check that the selected demo/version, position and draft survive, and that controls remain reachable at large text sizes.
+- On a physical iPad or iPhone Duo, when available, resize the window or switch displays with playback running and a draft editor open. Check that the selected demo/version, position and draft survive, and that controls remain reachable at large text sizes.
 
 ## Server compatibility
 
@@ -59,7 +59,7 @@ Keep versioned response fields compatible within v1. The native gateway reuses t
 
 ## TestFlight handoff
 
-Deploy and verify the server on the intended test environment first. Run the core flows on iPhone and the adaptive layout checks on iPad and Duo. Prepare an Archive of the Release configuration using the owner's Apple Developer team and allocated bundle identifier. Set these in the ignored `ios/Signing.local.xcconfig` or in Xcode:
+Deploy and verify the server on the intended test environment first. Run the core simulator flows on iPhone 17 Pro and record the results of the physical-device acceptance checks. Prepare an Archive of the Release configuration using the owner's Apple Developer team and allocated bundle identifier. Set these in the ignored `ios/Signing.local.xcconfig` or in Xcode:
 
 ```xcconfig
 DEVELOPMENT_TEAM = YOUR_TEAM_ID

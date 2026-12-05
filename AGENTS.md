@@ -8,6 +8,8 @@ Write all committed content in English.
 
 When a QA storage path is configured, use the [iOS QA helper](docs/ios-qa.md) for isolated iOS builds and test scratch space. Routine Xcode builds use the project's normal Derived Data location.
 
+Run Wavecase simulator tests only on iPhone 17 Pro. Reuse a single iPhone 17 Pro simulator with its installed iOS runtime for QA.
+
 ## Balance value against complexity
 
 A simple, healthy codebase is a project goal in its own right. Completing a task does not justify disproportionate implementation or maintenance complexity.
