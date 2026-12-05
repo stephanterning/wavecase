@@ -58,10 +58,21 @@ export const challenges = pgTable("challenges", {
       name?: string;
       email?: string;
       invitation?: string;
+      invitationId?: string;
       open?: boolean;
       bootstrap?: boolean;
       targetId?: string;
       recovery?: string;
+      native?: {
+        state: string;
+        browserSession?: string;
+        purpose?: "register" | "recover" | "add-passkey";
+        invitationId?: string;
+        recoveryId?: string;
+        accountId?: string;
+        replaceSession?: string;
+      };
+      enrollmentBinding?: string;
     }>()
     .notNull(),
   kind: text().notNull(),
