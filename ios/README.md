@@ -18,14 +18,7 @@ Select a simulator in Xcode and run the app to test interactions. Use an HTTPS t
 
 ### Isolated QA builds
 
-Choose an existing scratch directory and set `git config --local wavecase.iosQaRoot /path/to/QA` once per clone. The setting is shared by its worktrees. `WAVECASE_IOS_QA_ROOT` can override it for one run or when building a source export.
-
-```sh
-./ios/qa-build.sh build -configuration Debug \
-  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
-```
-
-The helper also accepts `test` and `build-for-testing`. Each invocation prints its run directory and puts Derived Data, the result bundle, and build scratch files there. Use `./ios/qa-build.sh dir` to allocate scratch space for fixtures, media, or a separate tool. A missing configured directory or unmounted external volume stops the run before it builds. Keep the results you need and remove completed scratch runs when you no longer need them.
+Use the [shared iOS QA helper](../docs/ios-qa.md) for builds, tests, and fixtures that need separate scratch space.
 
 ### Automated simulator flows
 

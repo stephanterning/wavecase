@@ -14,6 +14,10 @@ case "$action" in
 esac
 
 ios_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+if [ "$action" != dir ] && [ ! -d "$ios_dir/Wavecase.xcodeproj" ]; then
+    fail 'Use a worktree containing ios/Wavecase.xcodeproj to build or test the iOS app.'
+fi
+
 qa_root=${WAVECASE_IOS_QA_ROOT:-$(git -C "$ios_dir" config --local --get wavecase.iosQaRoot 2>/dev/null || true)}
 case "$qa_root" in
     /*) ;;
