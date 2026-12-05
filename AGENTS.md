@@ -6,6 +6,8 @@ Wavecase is a self-hosted music sharing and feedback application. Read [the prod
 
 Write all committed content in English.
 
+When a QA storage path is configured, use the [iOS QA helper](ios/README.md#isolated-qa-builds) for isolated iOS builds and test scratch space. Routine Xcode builds use the project's normal Derived Data location.
+
 ## Balance value against complexity
 
 A simple, healthy codebase is a project goal in its own right. Completing a task does not justify disproportionate implementation or maintenance complexity.

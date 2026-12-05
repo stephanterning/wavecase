@@ -4,7 +4,7 @@ Open `Wavecase.xcodeproj` and select the shared Wavecase scheme. The target runs
 
 ## Simulator and device builds
 
-Use Xcode 26.1 or later to build the app. Use an Xcode release with iPhone Duo simulator support to verify both displays, and install the relevant simulator runtime through Xcode settings. Build without signing for simulator verification:
+Use Xcode 26.1 or later to build the app. The standard iOS simulator runtime supports routine iPhone and iPad checks. For Duo verification, use a compatible Xcode release and install the device-specific runtime in Xcode Settings under Components. Build without signing for simulator verification:
 
 ```sh
 xcodebuild -project ios/Wavecase.xcodeproj -scheme Wavecase \
@@ -12,7 +12,20 @@ xcodebuild -project ios/Wavecase.xcodeproj -scheme Wavecase \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
+Reuse the project's Derived Data directory across routine builds and tests. Keep signed TestFlight archives separately so their debug symbols remain available.
+
 Select a simulator in Xcode and run the app to test interactions. Use an HTTPS test installation with valid trust for passkeys and protected audio. Device-specific playback behavior, including the lock screen, Bluetooth, audio interruptions and background transfers, requires a physical iPhone. Check compact iPhone, resizable iPad and iPhone Duo with the same test data, including retaining the selected demo/version and current playback while resizing.
+
+### Isolated QA builds
+
+Choose an existing scratch directory and set `git config --local wavecase.iosQaRoot /path/to/QA` once per clone. The setting is shared by its worktrees. `WAVECASE_IOS_QA_ROOT` can override it for one run or when building a source export.
+
+```sh
+./ios/qa-build.sh build -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
+```
+
+The helper also accepts `test` and `build-for-testing`. Each invocation prints its run directory and puts Derived Data, the result bundle, and build scratch files there. Use `./ios/qa-build.sh dir` to allocate scratch space for fixtures, media, or a separate tool. A missing configured directory or unmounted external volume stops the run before it builds. Keep the results you need and remove completed scratch runs when you no longer need them.
 
 ### Automated simulator flows
 
