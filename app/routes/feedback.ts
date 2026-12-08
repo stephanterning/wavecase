@@ -1,11 +1,11 @@
 import { rejectPreviewMutation } from "../server/preview";
 import { limitedBody } from "../server/request";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { and, asc, eq, sql, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, sql, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../server/db";
 import { comments, versions, events } from "../server/schema";
-import { versionAccess } from "../server/access";
+import { trackAccess, versionAccess } from "../server/access";
 import { hash, sameOrigin, viewer } from "../server/security";
 const input = z.object({
   browser: z.uuid().optional(),
@@ -23,6 +23,32 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     params.id!,
     query.get("share") || undefined,
   );
+  return readFeedback(request, [params.id!], access.owner, access.link?.id);
+}
+
+export async function nativeDemoFeedback({
+  request,
+  params,
+}: LoaderFunctionArgs) {
+  const access = await trackAccess(request, params.id!);
+  if (!access.owner) throw new Response("Not found", { status: 404 });
+  const items = await db
+    .select({ id: versions.id })
+    .from(versions)
+    .where(eq(versions.trackId, access.track.id));
+  return readFeedback(
+    request,
+    items.map(({ id }) => id),
+    true,
+  );
+}
+
+async function readFeedback(
+  request: Request,
+  versionIds: string[],
+  owner: boolean,
+  link?: string,
+) {
   const rows = await db
     .select({
       secretHash: comments.secretHash,
@@ -40,8 +66,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     .from(comments)
     .where(
       and(
-        eq(comments.versionId, params.id!),
-        access.owner ? undefined : eq(comments.linkId, access.link!.id),
+        inArray(comments.versionId, versionIds),
+        owner ? undefined : eq(comments.linkId, link!),
       ),
     )
     .orderBy(asc(comments.createdAt));
@@ -50,7 +76,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     rows.map(({ secretHash, ...row }) => ({
       ...row,
       canDelete:
-        access.owner ||
+        owner ||
         (!!secret && secret.length >= 32 && hash(secret) === secretHash),
     })),
     { headers: { "Cache-Control": "no-store" } },
