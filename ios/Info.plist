@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleDisplayName</key>
 	<string>Wavecase</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>WavecaseWebCredentialDomains</key>
 	<string>$(WAVECASE_WEB_CREDENTIAL_DOMAINS)</string>
 	<key>NSLocalNetworkUsageDescription</key>

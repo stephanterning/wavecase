@@ -59,13 +59,15 @@ Keep versioned response fields compatible within v1. The native gateway reuses t
 
 ## TestFlight handoff
 
-Deploy and verify the server on the intended test environment first. Run the core simulator flows on iPhone 17 Pro and record the results of the physical-device acceptance checks. Prepare an Archive of the Release configuration using the owner's Apple Developer team and allocated bundle identifier. Set these in the ignored `ios/Signing.local.xcconfig` or in Xcode:
+Deploy and verify the server on the intended test environment first. Run the core simulator flows on iPhone 17 Pro and record the results of the physical-device acceptance checks. The Release configuration defaults to Wavecase's Apple Developer team and registered bundle identifier. Override these for another distribution team in the ignored `ios/Signing.local.xcconfig`:
 
 ```xcconfig
 DEVELOPMENT_TEAM = YOUR_TEAM_ID
 PRODUCT_BUNDLE_IDENTIFIER = your.registered.bundle.identifier
 ```
 
-The project's default bundle identifier is for unsigned development. Choose the App Store Connect record and a fresh build number before uploading. Sign and validate the archive, then upload through Xcode Organizer at the agreed distribution step. See [upload builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/) and [TestFlight](https://developer.apple.com/testflight/).
+The Debug configuration uses the development bundle identifier. The **Wavecase TestFlight Stage** workflow in Xcode Cloud archives the shared Wavecase scheme for **TestFlight (Internal Testing Only)** and distributes to **Stage**. A Git tag beginning with `testflight-` starts the workflow. Push a matching tag for an explicitly requested TestFlight build and point it at the exact commit to distribute. Keep the Cloud build number above the builds previously uploaded for the same version.
+
+For a manual distribution, choose the App Store Connect record and a fresh build number, sign and validate the Release archive, then upload through Xcode Organizer. See [upload builds](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/) and [TestFlight](https://developer.apple.com/testflight/).
 
 For automatic Universal Links on a known test or deployment domain, sign with the matching `applinks:` entry in the target's Associated Domains capability and configure the server's `APPLE_APP_ID` as described in [operations](../docs/operations.md). To enable the native passkey picker for a host, add the matching `webcredentials:` entry and list the same hostname in the `WAVECASE_WEB_CREDENTIAL_DOMAINS` build setting. Separate multiple hostnames with commas or spaces. Other installations use system web sign-in and the explicit Open in Wavecase link on music pages. Confirm both paths on the signed build.
