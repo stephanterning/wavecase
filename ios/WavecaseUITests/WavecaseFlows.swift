@@ -188,6 +188,48 @@ final class WavecaseFlows: XCTestCase {
     }
 
     @MainActor
+    func testNowPlayingSeeksAcrossRepeatedDemoLoops() throws {
+        let fixture = try Fixture.load()
+        let app = launch()
+        app.open(try fixture.link("/s/\(fixture.share)"))
+        let play = app.buttons["Play"].firstMatch
+        try require(play)
+        // Set repeat before the mini player adds another copy of the control.
+        let repeatTrack = app.descendants(matching: .any)["Repeat track"].firstMatch
+        try reveal(repeatTrack, in: app)
+        let enableRepeat = repeatTrack.value as? String == "Off"
+        if enableRepeat { repeatTrack.tap() }
+        XCTAssertEqual(repeatTrack.value as? String, "On")
+        play.tap()
+        let miniPlayer = app.buttons["now-playing-item"].firstMatch
+        try require(miniPlayer)
+        miniPlayer.tap()
+        try require(app.navigationBars["Now Playing"])
+        defer {
+            if enableRepeat {
+                app.navigationBars["Now Playing"].buttons["Done"].tap()
+                repeatTrack.tap()
+            }
+        }
+
+        let slider = app.sliders["playback.position"].firstMatch
+        try require(slider)
+        try advances(slider)
+        // The fixture runs for four minutes. Seek again while the new
+        // iteration still has its opening seconds buffered.
+        for _ in 0..<2 {
+            let end = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.5))
+            slider.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            // A drag is relative to the moving thumb. Allow the actual
+            // remaining audio to play, then require progress past zero.
+            try requirePlaybackPosition(slider, in: 220...239, timeout: 4)
+            let remaining = 240 - (try XCTUnwrap(playbackElapsed(slider)))
+            try requirePlaybackPosition(slider, in: 1...8, timeout: TimeInterval(remaining + 4))
+        }
+    }
+
+    @MainActor
     func testHomeQuickActionsAndAccountNavigation() throws {
         let app = launch(owner: try Fixture.load())
         let newDemo = app.buttons["New Demo"]
@@ -712,14 +754,14 @@ final class WavecaseFlows: XCTestCase {
     }
 
     @MainActor
-    private func requirePlaybackPosition(_ slider: XCUIElement, in range: ClosedRange<Int>,
+    private func requirePlaybackPosition(_ slider: XCUIElement, in range: ClosedRange<Int>, timeout: TimeInterval = 10,
                                          file: StaticString = #filePath, line: UInt = #line) throws {
         let sought = NSPredicate { [self] object, _ in
             guard let slider = object as? XCUIElement else { return false }
             return playbackElapsed(slider).map(range.contains) == true
         }
         let expectation = XCTNSPredicateExpectation(predicate: sought, object: slider)
-        let result = XCTWaiter.wait(for: [expectation], timeout: 10)
+        let result = XCTWaiter.wait(for: [expectation], timeout: timeout)
         if result != .completed { add(XCTAttachment(screenshot: XCUIScreen.main.screenshot())) }
         XCTAssertEqual(result, .completed, "Expected a seek into \(range). Position: \(slider.value ?? "unknown").", file: file, line: line)
     }

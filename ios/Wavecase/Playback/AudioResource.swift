@@ -10,6 +10,7 @@ final class AudioResource: NSObject, AVAssetResourceLoaderDelegate {
         case invalidSource
         case invalidResponse
         case preparing
+        case temporary
         case unavailable
         case accessLost(session: Bool)
     }
@@ -94,17 +95,30 @@ final class AudioResource: NSObject, AVAssetResourceLoaderDelegate {
         }
         while cursor < limit {
             try Task.checkCancellation()
-            while cursor > start, isPlaybackBufferFull?() == true {
+            // A new range can be a seek or a queued repeat. The outgoing item's
+            // full buffer must not prevent the new range from getting started.
+            while cursor - start >= 2 * 1_024 * 1_024, isPlaybackBufferFull?() == true {
                 try await Task.sleep(for: .milliseconds(150))
             }
             let length = min(limit - cursor, 512 * 1_024)
-            let (info, data) = try await transfer.read(at: cursor, length: length)
+            let (info, data) = try await readRange(at: cursor, length: length)
             try Task.checkCancellation()
             apply(info, to: request)
             if data.isEmpty { break }
             dataRequest.respond(with: data)
             cursor += Int64(data.count)
             if cursor >= info.length { break }
+        }
+    }
+
+    private func readRange(at offset: Int64, length: Int64) async throws -> (AudioTransfer.Info, Data) {
+        do {
+            return try await transfer.read(at: offset, length: length)
+        } catch Failure.temporary, URLError.networkConnectionLost, URLError.timedOut {
+            // Nothing has been delivered for this range yet. Retry it once
+            // with the same authorization and source revision checks.
+            try await Task.sleep(for: .milliseconds(250))
+            return try await transfer.read(at: offset, length: length)
         }
     }
 
@@ -235,6 +249,7 @@ private actor AudioTransfer {
         case 202: throw AudioResource.Failure.preparing
         case 401: throw AudioResource.Failure.accessLost(session: authorization != nil)
         case 403, 404, 409, 410, 412: throw AudioResource.Failure.accessLost(session: false)
+        case 502...504: throw AudioResource.Failure.temporary
         default: throw AudioResource.Failure.unavailable
         }
     }

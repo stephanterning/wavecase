@@ -73,9 +73,7 @@ final class WavecasePlayback {
         if let installed = self.item, item.sameSource(as: installed) {
             refreshMetadata(from: item)
             cancelTransition()
-            if let seconds, needsReload {
-                prepare(item, at: seconds, switchingVersion: false, newQueue: queue, playing: true)
-            } else if let seconds {
+            if let seconds {
                 isPlaying = true
                 seek(to: seconds, resumeAfter: true)
             } else {
@@ -411,6 +409,14 @@ final class WavecasePlayback {
         guard let current, seconds.isFinite, duration > 0 else { return }
         retryTransition = nil
         let position = max(0, min(seconds, duration))
+        // A slider can deliver the same target on release and value change.
+        // Don't cancel the in-flight seek to start an identical one.
+        guard resumeAfter || seekTarget != position else { return }
+        if needsReload, let item {
+            prepare(item, at: position, switchingVersion: false, newQueue: queue,
+                    playing: isPlaying && position < duration)
+            return
+        }
         if seeking == nil { tick(current.player.currentTime().seconds, audio: current) }
         cancelSeek()
         flushInterval()
@@ -487,6 +493,7 @@ final class WavecasePlayback {
     private func playbackFailed(for audio: PreparedAudio) {
         guard current === audio, !needsReload else { return }
         needsReload = true
+        cancelSeek()
         if loadingItem == nil {
             pause(record: false)
             error = "Playback stopped. Choose Play to try again."
@@ -672,6 +679,7 @@ private final class PreparedAudio {
     private var looper: AVPlayerLooper?
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
+    private var stallTimeout: Task<Void, Never>?
     private var itemObservation: NSKeyValueObservation?
     private var itemStatusObservation: NSKeyValueObservation?
     private var notifications: [NSObjectProtocol] = []
@@ -679,7 +687,14 @@ private final class PreparedAudio {
     init(resource: AudioResource) {
         self.resource = resource
         template = AVPlayerItem(asset: resource.asset)
-        resource.isPlaybackBufferFull = { [weak self] in self?.player.currentItem?.isPlaybackBufferFull == true }
+        resource.isPlaybackBufferFull = { [weak self] in
+            guard let self, let item = player.currentItem, duration > 0, !item.isPlaybackBufferEmpty else { return false }
+            // A short remaining tail never fills a 20-second buffer. Stop reading
+            // ahead once it's covered so the next loop can't evict those samples.
+            return item.isPlaybackBufferFull || hasBufferedAudio(
+                at: item.currentTime().seconds, ahead: template.preferredForwardBufferDuration
+            )
+        }
     }
 
     func waitUntilReady() async throws {
@@ -706,11 +721,11 @@ private final class PreparedAudio {
         await player.seek(to: CMTime(seconds: time, preferredTimescale: 48_000), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
-    func hasBufferedAudio(at position: Double) -> Bool {
+    func hasBufferedAudio(at position: Double, ahead: Double = 0.04) -> Bool {
         guard let item = player.currentItem else { return false }
         return item.loadedTimeRanges.contains { value in
             let range = value.timeRangeValue
-            return range.start.seconds <= position && range.end.seconds >= min(duration, position + 0.04)
+            return range.start.seconds <= position && range.end.seconds >= min(duration, position + ahead)
         }
     }
 
@@ -749,8 +764,12 @@ private final class PreparedAudio {
         itemObservation = player.observe(\.currentItem, options: [.initial, .new]) { @Sendable [weak self] _, _ in
             Task { @MainActor in self?.observeCurrentItem(failed: failed) }
         }
-        statusObservation = player.observe(\.timeControlStatus, options: [.new]) { @Sendable _, _ in
-            Task { @MainActor in transportChanged() }
+        statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { @Sendable [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, self.statusObservation != nil else { return }
+                transportChanged()
+                self.updateStallTimeout(failed: failed)
+            }
         }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { value in
             MainActor.assumeIsolated { tick(value.seconds) }
@@ -771,6 +790,18 @@ private final class PreparedAudio {
         }
     }
 
+    // A failed range can leave AVPlayer waiting without a failure notification.
+    // Route a sustained stall through the same recoverable error as a failed item.
+    private func updateStallTimeout(failed: @escaping @MainActor @Sendable () -> Void) {
+        stallTimeout?.cancel()
+        guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+        stallTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled, self?.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+            failed()
+        }
+    }
+
     private func observeCurrentItem(failed: @escaping @MainActor @Sendable () -> Void) {
         guard itemObservation != nil else { return }
         itemStatusObservation = player.currentItem?.observe(\.status, options: [.initial, .new]) { @Sendable [weak self] reported, _ in
@@ -785,6 +816,8 @@ private final class PreparedAudio {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         statusObservation = nil
+        stallTimeout?.cancel()
+        stallTimeout = nil
         itemObservation = nil
         itemStatusObservation = nil
         for token in notifications { NotificationCenter.default.removeObserver(token) }
