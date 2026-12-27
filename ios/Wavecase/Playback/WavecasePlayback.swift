@@ -469,7 +469,9 @@ final class WavecasePlayback {
         if repeatOne, audio.isLooping {
             firstAudibleStart = true
             audibleStartPosition = 0
-            elapsed = max(0, min(audio.player.currentTime().seconds, duration))
+            // The queue can still report the outgoing item's end here. Start
+            // at zero until the periodic observer supplies the new item's time.
+            elapsed = 0
             publishNowPlaying()
             return
         }
@@ -601,7 +603,9 @@ final class WavecasePlayback {
                 self?.tick(time, audio: audio)
             }, transportChanged: { [weak self, weak audio] in
                 guard let self, let audio, self.current === audio else { return }
-                self.tick(audio.player.currentTime().seconds, audio: audio)
+                // Use the periodic observer's time. A synchronous currentTime()
+                // during loop preparation can block the resource loader's queue.
+                self.tick(self.elapsed, audio: audio)
                 self.publishNowPlaying()
             }, finished: { [weak self, weak audio] in
                 if let audio { self?.reachedEnd(audio) }
@@ -687,11 +691,12 @@ private final class PreparedAudio {
     init(resource: AudioResource) {
         self.resource = resource
         template = AVPlayerItem(asset: resource.asset)
-        resource.isPlaybackBufferFull = { [weak self] in
+        resource.hasEnoughAudioAhead = { [weak self] in
             guard let self, let item = player.currentItem, duration > 0, !item.isPlaybackBufferEmpty else { return false }
-            // A short remaining tail never fills a 20-second buffer. Stop reading
-            // ahead once it's covered so the next loop can't evict those samples.
-            return item.isPlaybackBufferFull || hasBufferedAudio(
+            // After a loop, isPlaybackBufferFull can stay true for the previous
+            // pass until the new one runs dry. Only count contiguous audio ahead
+            // of the current playhead, capped at the end of this pass.
+            return hasBufferedAudio(
                 at: item.currentTime().seconds, ahead: template.preferredForwardBufferDuration
             )
         }
@@ -741,7 +746,8 @@ private final class PreparedAudio {
         if enabled, looper == nil {
             let loopTemplate = AVPlayerItem(asset: resource.asset)
             loopTemplate.audioMix = template.audioMix
-            loopTemplate.preferredForwardBufferDuration = template.preferredForwardBufferDuration
+            // Setting a forward duration on the looper's replicas can block
+            // startup. The resource loader already limits how far we read ahead.
             looper = AVPlayerLooper(
                 player: player, templateItem: loopTemplate, timeRange: .invalid,
                 existingItemsOrdering: .loopingItemsFollowExistingItems

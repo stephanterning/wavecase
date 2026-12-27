@@ -16,7 +16,7 @@ final class AudioResource: NSObject, AVAssetResourceLoaderDelegate {
     }
 
     let asset: AVURLAsset
-    var isPlaybackBufferFull: (@MainActor () -> Bool)?
+    var hasEnoughAudioAhead: (@MainActor () -> Bool)?
     private let transfer: AudioTransfer
     private let accessLost: @MainActor (Bool) -> Void
     private var requests: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -97,28 +97,17 @@ final class AudioResource: NSObject, AVAssetResourceLoaderDelegate {
             try Task.checkCancellation()
             // A new range can be a seek or a queued repeat. The outgoing item's
             // full buffer must not prevent the new range from getting started.
-            while cursor - start >= 2 * 1_024 * 1_024, isPlaybackBufferFull?() == true {
+            while cursor - start >= 2 * 1_024 * 1_024, hasEnoughAudioAhead?() == true {
                 try await Task.sleep(for: .milliseconds(150))
             }
             let length = min(limit - cursor, 512 * 1_024)
-            let (info, data) = try await readRange(at: cursor, length: length)
+            let (info, data) = try await transfer.read(at: cursor, length: length)
             try Task.checkCancellation()
             apply(info, to: request)
             if data.isEmpty { break }
             dataRequest.respond(with: data)
             cursor += Int64(data.count)
             if cursor >= info.length { break }
-        }
-    }
-
-    private func readRange(at offset: Int64, length: Int64) async throws -> (AudioTransfer.Info, Data) {
-        do {
-            return try await transfer.read(at: offset, length: length)
-        } catch Failure.temporary, URLError.networkConnectionLost, URLError.timedOut {
-            // Nothing has been delivered for this range yet. Retry it once
-            // with the same authorization and source revision checks.
-            try await Task.sleep(for: .milliseconds(250))
-            return try await transfer.read(at: offset, length: length)
         }
     }
 
@@ -200,10 +189,32 @@ private actor AudioTransfer {
     }
 
     func read(at offset: Int64, length: Int64) async throws -> (Info, Data) {
+        // Keep the same AVFoundation request alive through a short outage.
+        // Each attempt rechecks access and revision before delivering any bytes.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+        var delay = 250
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await fetch(at: offset, length: length)
+            } catch AudioResource.Failure.temporary, URLError.networkConnectionLost, URLError.timedOut,
+                    URLError.notConnectedToInternet, URLError.cannotConnectToHost, URLError.cannotFindHost {
+                guard ContinuousClock.now.advanced(by: .milliseconds(delay)) < deadline else {
+                    throw AudioResource.Failure.temporary
+                }
+                try await Task.sleep(for: .milliseconds(delay))
+                delay = min(delay * 2, 2_000)
+            }
+        }
+    }
+
+    private func fetch(at offset: Int64, length: Int64) async throws -> (Info, Data) {
         if let identity, offset >= identity.length { return (identity, Data()) }
         let (end, overflow) = offset.addingReportingOverflow(length - 1)
         guard !overflow else { throw AudioResource.Failure.invalidResponse }
         var request = makeRequest()
+        // A silent connection must not consume the entire forward buffer.
+        request.timeoutInterval = 5
         request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
         let (bytes, rawResponse) = try await session.bytes(for: request)
         do {

@@ -19,7 +19,9 @@ struct DemoListOrder: DynamicProperty {
 
     var selectedField: Binding<Field> {
         Binding(get: { field }, set: { choice in
-            if field != choice {
+            if field == choice {
+                ascending.toggle()
+            } else {
                 field = choice
                 ascending = choice.startsAscending
             }
@@ -28,6 +30,8 @@ struct DemoListOrder: DynamicProperty {
 
     func rows(_ tracks: [DemoListRow], query: String) -> [DemoListRow] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Let the locale distinguish letters such as Å from A in Swedish.
+        let textOptions: String.CompareOptions = [.caseInsensitive, .numeric]
         return tracks.filter {
             term.isEmpty || $0.title.localizedCaseInsensitiveContains(term) || $0.artist.localizedCaseInsensitiveContains(term)
         }.sorted { lhs, rhs in
@@ -37,8 +41,8 @@ struct DemoListOrder: DynamicProperty {
                 guard (lhs.updatedAt == nil) == (rhs.updatedAt == nil) else { return lhs.updatedAt != nil }
                 comparison = (lhs.updatedAt ?? "").compare(rhs.updatedAt ?? "")
             case .created: comparison = lhs.createdAt.compare(rhs.createdAt)
-            case .title: comparison = lhs.title.localizedStandardCompare(rhs.title)
-            case .artist: comparison = lhs.artist.localizedStandardCompare(rhs.artist)
+            case .title: comparison = lhs.title.compare(rhs.title, options: textOptions, locale: .current)
+            case .artist: comparison = lhs.artist.compare(rhs.artist, options: textOptions, locale: .current)
             case .versions:
                 comparison = lhs.versionCount == rhs.versionCount ? .orderedSame :
                     (lhs.versionCount < rhs.versionCount ? .orderedAscending : .orderedDescending)
@@ -46,11 +50,13 @@ struct DemoListOrder: DynamicProperty {
                 comparison = lhs.favorite == rhs.favorite ? .orderedSame :
                     (lhs.favorite ? .orderedDescending : .orderedAscending)
             }
-            if comparison == .orderedSame {
-                if lhs.createdAt == rhs.createdAt { return lhs.id < rhs.id }
-                return lhs.createdAt > rhs.createdAt
+            if comparison != .orderedSame {
+                return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
             }
-            return ascending ? comparison == .orderedAscending : comparison == .orderedDescending
+            // Match the web library within each group, regardless of sort direction.
+            if lhs.updatedAt != rhs.updatedAt { return (lhs.updatedAt ?? "") > (rhs.updatedAt ?? "") }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+            return lhs.id < rhs.id
         }
     }
 }

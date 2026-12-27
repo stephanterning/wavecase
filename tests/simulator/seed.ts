@@ -9,6 +9,7 @@ import {
   releases,
   releaseTracks,
   sessions,
+  trackFavorites,
   tracks,
   users,
   versions,
@@ -69,7 +70,8 @@ try {
     .insert(artists)
     .values({ ownerId: owner.id, name: "Signal Garden", slug: "signal-garden" })
     .returning();
-  const [demo, idle] = await db
+  // The earlier-created favorite has the more recent upload.
+  const [demo, idle, earlierUpload] = await db
     .insert(tracks)
     .values([
       {
@@ -77,10 +79,28 @@ try {
         artistId: artist.id,
         title: "Test Transmission",
         artist: artist.name,
+        createdAt: new Date("2025-01-01T10:00:00Z"),
       },
       { ownerId: owner.id, title: "Empty Draft" },
+      {
+        ownerId: owner.id,
+        artistId: artist.id,
+        title: "Earlier Upload",
+        createdAt: new Date("2025-01-02T10:00:00Z"),
+      },
     ])
     .returning();
+  await db.insert(trackFavorites).values([
+    { userId: owner.id, trackId: demo.id },
+    { userId: owner.id, trackId: earlierUpload.id },
+  ]);
+  await db.insert(versions).values({
+    trackId: earlierUpload.id,
+    name: "Old Mix",
+    filename: "old.wav",
+    state: "missing",
+    uploadedAt: new Date("2025-01-03T10:00:00Z"),
+  });
   const demoVersions = [];
   for (const [index, name, frequency] of [
     [1, "First Mix", 220],

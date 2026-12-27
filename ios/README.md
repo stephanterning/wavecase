@@ -42,6 +42,8 @@ xcodebuild -project ios/Wavecase.xcodeproj -scheme Wavecase \
 
 Use the fixture only on loopback. Its temporary bearer bootstraps the owner flows in Debug simulator builds, while listener tests use share links without a session. The fixture file contains that bearer. Delete it and dispose of the database and media after testing.
 
+For repeat regression testing, also play a six-minute 24-bit/48 kHz stereo WAV from the beginning with Repeat enabled. Let it play through the first 100 seconds of the second pass without seeking. Skipping to the end can leave the opening audio cached and hide a refill stall. Check that the playhead keeps moving and that range requests resume before the available audio runs out. On a separate run, have the local proxy withhold one range response for 22 seconds while serving subsequent requests normally. The player should retry the same range before draining its buffer.
+
 ### Device acceptance before distribution
 
 - On a signed build, sign in with a passkey on both an associated host and a separate installation. Check Universal Links from another app and the explicit Open in Wavecase action on the unassociated site. Open a shared demo without signing in.

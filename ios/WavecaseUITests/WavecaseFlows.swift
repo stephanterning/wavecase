@@ -218,8 +218,9 @@ final class WavecaseFlows: XCTestCase {
         // The fixture runs for four minutes. Seek again while the new
         // iteration still has its opening seconds buffered.
         for _ in 0..<2 {
-            let end = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.5))
-            slider.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5))
+            let fraction = CGFloat(try XCTUnwrap(playbackElapsed(slider))) / 240
+            let end = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.955, dy: 0.5))
+            slider.coordinate(withNormalizedOffset: CGVector(dx: fraction, dy: 0.5))
                 .press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
             // A drag is relative to the moving thumb. Allow the actual
             // remaining audio to play, then require progress past zero.
@@ -227,6 +228,10 @@ final class WavecaseFlows: XCTestCase {
             let remaining = 240 - (try XCTUnwrap(playbackElapsed(slider)))
             try requirePlaybackPosition(slider, in: 1...8, timeout: TimeInterval(remaining + 4))
         }
+        // A loop can start normally and stall when its initial buffer drains.
+        // Let it continue without a seek, pause or manual restart.
+        try requirePlaybackPosition(slider, in: 95...102, timeout: 98)
+        try advances(slider)
     }
 
     @MainActor
@@ -435,6 +440,53 @@ final class WavecaseFlows: XCTestCase {
         let zip = app.buttons["Save or Share ZIP"].firstMatch
         try require(zip, timeout: 45)
         XCTAssertTrue(zip.isEnabled)
+    }
+
+    @MainActor
+    func testFavoritesKeepMostRecentUploadFirstInBothDirections() throws {
+        let fixture = try Fixture.load()
+        let app = launch(owner: fixture)
+        let demos = app.tabBars.buttons["Demos"]
+        try require(demos)
+        demos.tap()
+        let recent = app.buttons["demo-open-\(fixture.demo)"]
+        let earlier = app.staticTexts["Earlier Upload"].firstMatch
+        let draft = app.buttons["demo-open-\(fixture.idle)"]
+        try require(recent)
+        try require(earlier)
+        try require(draft)
+
+        let sort = app.buttons["Sort"].firstMatch
+        // The selected field persists across app launches.
+        sort.tap()
+        app.buttons["Updated"].firstMatch.tap()
+        sort.tap()
+        app.buttons["Created"].firstMatch.tap()
+        XCTAssertLessThan(earlier.frame.midY, recent.frame.midY)
+
+        // The artist's Work in Progress section shares the library order.
+        app.tabBars.buttons["Artists"].tap()
+        let artist = app.buttons.containing(.staticText, identifier: "Signal Garden").firstMatch
+        try require(artist)
+        artist.tap()
+        let title = app.staticTexts["Test Transmission"].firstMatch
+        try reveal(title, in: app)
+        try require(earlier)
+        XCTAssertLessThan(earlier.frame.midY, title.frame.midY)
+        sort.tap()
+        app.buttons["Favorite"].firstMatch.tap()
+        XCTAssertLessThan(title.frame.midY, earlier.frame.midY)
+
+        demos.tap()
+        try require(recent)
+        XCTAssertLessThan(recent.frame.midY, earlier.frame.midY)
+        XCTAssertLessThan(earlier.frame.midY, draft.frame.midY)
+        sort.tap()
+        app.buttons["Favorite"].firstMatch.tap()
+        XCTAssertLessThan(draft.frame.midY, recent.frame.midY)
+        XCTAssertLessThan(recent.frame.midY, earlier.frame.midY)
+        sort.tap()
+        app.buttons["Updated"].firstMatch.tap()
     }
 
     @MainActor
@@ -747,6 +799,7 @@ final class WavecaseFlows: XCTestCase {
         XCTAssertEqual(result, .completed, "Playback time did not advance from \(initialValue ?? "?").", file: file, line: line)
     }
 
+    @MainActor
     private func playbackElapsed(_ slider: XCUIElement) -> Int? {
         let clock = (slider.value as? String)?.split(separator: " ").first?.split(separator: ":")
         guard let clock, clock.count == 2, let minutes = Int(clock[0]), let seconds = Int(clock[1]) else { return nil }
