@@ -32,6 +32,7 @@ type State = {
   loading: boolean;
   error: string;
   starting: boolean;
+  buffering: boolean;
   playing: boolean;
   repeating: boolean;
 };
@@ -72,6 +73,7 @@ export class DemoPlayback {
     loading: false,
     error: "",
     starting: false,
+    buffering: false,
     playing: false,
     repeating: false,
   };
@@ -151,6 +153,7 @@ export class DemoPlayback {
     const signal = pending.abort.signal;
     // Retry can run directly inside a user gesture on mobile Safari. Start
     // the silent candidate now, before metadata/network awaits lose it.
+    const initialAttempt = this.playAttempt;
     const earlyPlay = this.wantPlay
       ? this.playAudio(media, source.gainDb, true).then(
           () => null,
@@ -169,8 +172,11 @@ export class DemoPlayback {
         try {
           if (earlyPlay) {
             const error = await earlyPlay;
-            if (error) throw error;
-          } else await this.playAudio(media, source.gainDb, true);
+            signal.throwIfAborted();
+            if (error && initialAttempt === this.playAttempt) throw error;
+          }
+          if (this.wantPlay && media.paused)
+            await this.playAudio(media, source.gainDb, true);
         } catch (error) {
           if (this.wantPlay) throw error;
         }
@@ -182,6 +188,12 @@ export class DemoPlayback {
             () => media.readyState >= 3 && !media.seeking,
             signal,
           );
+          // Pause affects both versions. A later Play may have resumed only
+          // the outgoing version while this seek was still in flight.
+          if (this.wantPlay && media.paused) {
+            await this.playAudio(media, source.gainDb, true);
+            signal.throwIfAborted();
+          }
           if (!previous || Math.abs(media.currentTime - position()) <= 0.05)
             break;
           media.currentTime = position();
@@ -198,14 +210,15 @@ export class DemoPlayback {
         this.wantPlay = false;
       };
       media.addEventListener("ended", ended);
-      const sync = () =>
+      const sync = (event: Event) =>
         this.update({
           playing: !media.paused,
+          buffering: event.type === "waiting" && !media.paused,
           ...(media.error
             ? { error: "Audio is unavailable. Please try again." }
             : {}),
         });
-      const events = ["play", "pause", "ended", "error"];
+      const events = ["play", "playing", "waiting", "pause", "ended", "error"];
       for (const event of events) media.addEventListener(event, sync);
       this.stopLoop = () => {
         stopLoop();
@@ -250,6 +263,7 @@ export class DemoPlayback {
         error: "",
         starting: false,
         playing: !media.paused,
+        buffering: false,
       });
     } catch (error) {
       if (signal.aborted) return;
@@ -338,6 +352,7 @@ export class DemoPlayback {
       loading: false,
       error: "",
       starting: false,
+      buffering: false,
       playing: false,
     });
   };

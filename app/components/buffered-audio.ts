@@ -12,21 +12,7 @@ import {
   validStreamManifest,
   type StreamManifest,
 } from "../domain/audio-stream";
-import { download } from "./stream-download";
-
-const sleep = (signal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    signal.throwIfAborted();
-    const abort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", abort);
-      resolve();
-    }, 1000);
-    signal.addEventListener("abort", abort, { once: true });
-  });
+import { download, fetchAudio, sleep } from "./stream-download";
 
 /** A bounded, media-like streaming transport. Only the audio thread advances playback. */
 export class BufferedAudio extends EventTarget {
@@ -143,21 +129,24 @@ export class BufferedAudio extends EventTarget {
     const signal = this.request.signal;
     this.emit("loadstart");
     this.initialized = (async () => {
-      let response: Response;
       const deadline = performance.now() + 120_000;
+      let manifest: StreamManifest | undefined;
       do {
-        signal.throwIfAborted();
-        response = await fetch(this.asset("manifest"), {
+        manifest = await fetchAudio(
+          this.asset("manifest"),
           signal,
-          cache: "no-store",
-        });
-        if (response.status !== 202) break;
+          "GET",
+          async (response) => {
+            if (response.status === 202) return;
+            if (!response.ok) throw new Error("Audio is unavailable.");
+            return response.json();
+          },
+        );
+        if (manifest !== undefined) break;
         if (performance.now() > deadline)
           throw new Error("Audio is still preparing. Try again shortly.");
-        await sleep(signal);
+        await sleep(signal, 1000);
       } while (true);
-      if (!response.ok) throw new Error("Audio is unavailable.");
-      const manifest: StreamManifest = await response.json();
       if (!validStreamManifest(manifest))
         throw new Error("Invalid audio description");
       const node = await this.output(this.context, manifest.channels);
@@ -169,6 +158,16 @@ export class BufferedAudio extends EventTarget {
       this.node = node;
       this.manifest = manifest;
       node.connect(this.normalization);
+      this.context.addEventListener("statechange", this.outputChanged, {
+        signal,
+      });
+      if (typeof document !== "undefined")
+        document.addEventListener("visibilitychange", this.outputChanged, {
+          signal,
+        });
+      node.onprocessorerror = () => {
+        if (this.node === node) this.fail(new Error("Audio output stopped."));
+      };
       node.port.onmessage = (event) => this.report(event.data);
       node.port.postMessage({
         type: "configure",
@@ -217,14 +216,21 @@ export class BufferedAudio extends EventTarget {
     const promise = download(priority, signal, async () => {
       // Cached bytes still require the route's current permission/revision check.
       const cached = compressed ? compressedAudioCache.get(url) : undefined;
-      const response = await fetch(url, {
-        method: cached ? "HEAD" : "GET",
+      const { encoded, offset } = await fetchAudio(
+        url,
         signal,
-        cache: "no-store",
-      });
-      if (!response.ok || response.status === 202)
-        throw new Error("Audio is unavailable. Reload the player.");
-      const encoded = cached ?? (await response.arrayBuffer());
+        cached ? "HEAD" : "GET",
+        async (response) => {
+          if (!response.ok || response.status === 202)
+            throw new Error("Audio is unavailable. Reload the player.");
+          return {
+            encoded: cached ?? (await response.arrayBuffer()),
+            offset: Number(
+              response.headers.get("X-Wavecase-Sample-Offset") ?? NaN,
+            ),
+          };
+        },
+      );
       let bytes = compressed ? encoded.slice(0) : encoded;
       if (manifest.flacRate) {
         signal.throwIfAborted();
@@ -233,12 +239,7 @@ export class BufferedAudio extends EventTarget {
       } else if (manifest.mp3Rate) {
         signal.throwIfAborted();
         const { decodeReleasePart } = await import("./decode-release-mp3");
-        bytes = await decodeReleasePart(
-          bytes,
-          manifest,
-          index,
-          Number(response.headers.get("X-Wavecase-Sample-Offset") ?? NaN),
-        );
+        bytes = await decodeReleasePart(bytes, manifest, index, offset);
       }
       signal.throwIfAborted();
       const frames = Math.min(
@@ -269,11 +270,23 @@ export class BufferedAudio extends EventTarget {
     this.pending.set(index, { request, promise, priority });
     return promise;
   }
-  private prune(position: number, ahead = 10, evict = true) {
+  // Continue the same bounded forward window across a repeat. Fetch the
+  // remaining tail first, then the opening of the next pass in playback order.
+  private window(position: number, ahead = 10) {
+    const current = Math.floor(position / 2);
+    const count = Math.ceil(this.duration / 2);
+    const indices = [];
+    for (let i = current; i <= current + ahead; i++) {
+      if (i < count) indices.push(i);
+      else if (this.loop) indices.push(i % count);
+    }
+    indices.push(0, 1); // Keep the opening ready for manual replay too.
+    return indices;
+  }
+  private prune(position: number, indices: number[], evict = true) {
     const current = Math.floor(position / 2);
     const keep = (index: number) =>
-      index < 2 ||
-      (index >= Math.max(0, current - 2) && index <= current + ahead);
+      indices.includes(index) || index === current - 1 || index === current - 2;
     const evicted = evict
       ? [...this.loaded].filter((index) => !keep(index))
       : [];
@@ -306,7 +319,7 @@ export class BufferedAudio extends EventTarget {
     }
     if (generation !== this.generation || signal.aborted) return;
     this.offset = Math.min(position, this.duration);
-    this.prune(this.offset, 10, false);
+    this.prune(this.offset, this.window(this.offset), false);
     const target = Math.min(
       Math.floor(this.offset / 2),
       Math.ceil(this.duration / 2) - 1,
@@ -330,7 +343,7 @@ export class BufferedAudio extends EventTarget {
       generation,
       fade: immediate,
     });
-    this.prune(this.offset);
+    this.prune(this.offset, this.window(this.offset));
     this.emit("seeked");
     this.emit("wavecase-user-seeked");
     this.emit("canplay");
@@ -384,6 +397,27 @@ export class BufferedAudio extends EventTarget {
       gain.linearRampToValueAtTime(audible ? 1 : 0, now + transitionSeconds);
     } else gain.setValueAtTime(audible ? 1 : 0, now);
   }
+  // The audio clock freezes during a system interruption. Leave the worklet
+  // at its sample and wait for a real progress report when the output returns.
+  private outputChanged = () => {
+    if (this.paused || this.context.state === "running") return;
+    if (this.context.state === "closed") return this.pause();
+    if (this.running) {
+      this.offset = this.currentTime;
+      this.running = false;
+      this.emit("waiting");
+    }
+    // Never force an interrupted session to resume over another app.
+    if (
+      this.context.state === "suspended" &&
+      globalThis.document?.visibilityState === "visible"
+    ) {
+      const attempt = this.attempt;
+      void resumePlayback(this.context).catch(() => {
+        if (attempt === this.attempt) this.pause();
+      });
+    }
+  };
   private report(state: {
     generation: number;
     frame: number;
@@ -398,7 +432,11 @@ export class BufferedAudio extends EventTarget {
     const wasRunning = this.running;
     this.offset = state.frame / streamRate;
     this.clock = state.clock;
-    this.running = state.playing && !state.waiting && !this.paused;
+    this.running =
+      state.playing &&
+      !state.waiting &&
+      !this.paused &&
+      this.context.state === "running";
     if (state.loops > this.loops) {
       this.boundary = true;
       while (this.loops < state.loops) {
@@ -455,21 +493,8 @@ export class BufferedAudio extends EventTarget {
     const warm = this.warmPosition;
     if (this.paused && warm === undefined) return;
     const position = warm ?? this.currentTime;
-    const first = Math.floor(position / 2);
-    const ahead = warm === undefined ? 10 : 4;
-    this.prune(position, ahead);
-    const indices = [
-      first,
-      first + 1,
-      first + 2,
-      first + 3,
-      0,
-      1,
-      ...Array.from(
-        { length: Math.max(0, ahead - 3) },
-        (_, i) => first + i + 4,
-      ),
-    ];
+    const indices = this.window(position, warm === undefined ? 10 : 4);
+    this.prune(position, indices);
     const index = indices.find(
       (i) =>
         i * streamChunkFrames < this.manifest!.frames &&

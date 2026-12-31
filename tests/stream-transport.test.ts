@@ -2,6 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { compressedAudioCache } from "../app/components/compressed-audio-cache";
 import { BufferedAudio } from "../app/components/buffered-audio";
+import { ReleasePlayback } from "../app/components/release-playback";
 import type { StreamManifest } from "../app/domain/audio-stream";
 
 const manifest: StreamManifest = {
@@ -13,9 +14,12 @@ const manifest: StreamManifest = {
 };
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 class Node {
+  onprocessorerror?: () => void;
   port = {
     onmessage: null as null | ((event: { data: object }) => void),
     commands: [] as {
+      index?: number;
+      indices?: number[];
       type: string;
       playing?: boolean;
       generation?: number;
@@ -63,12 +67,12 @@ function fixture(t: TestContext) {
     if (previous) Object.defineProperty(globalThis, "window", previous);
     else Reflect.deleteProperty(globalThis, "window");
   });
-  const context = {
+  const context = Object.assign(new EventTarget(), {
     state: "running",
     currentTime: 0,
     createGain: () => new Node(),
     destination: {},
-  } as unknown as AudioContext;
+  }) as unknown as AudioContext;
   const nodes: Node[] = [];
   const audio = new BufferedAudio(context, async () => {
     const node = new Node();
@@ -289,4 +293,231 @@ test("uncompressed PCM never enters the compressed cache", async (t) => {
   for (let i = 0; i < 10 && audio.readyState < 4; i++) await tick();
   assert.equal(gets, 2);
   assert.equal(compressedAudioCache.byteLength, 0);
+});
+
+const longTrack = { ...manifest, frames: 250 * 48_000 };
+const partBytes = () => new Response(new ArrayBuffer(96_000 * 4));
+
+test("an isolated 503 during refill preserves buffered playback and retries the same part", async (t) => {
+  const { audio, nodes } = fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const part = new URL(url).searchParams.get("stream");
+    if (part === "manifest") return Response.json(longTrack);
+    if (part === "10" && ++attempts === 1)
+      return new Response(null, { status: 503 });
+    return partBytes();
+  });
+  audio.src = "/demo";
+  await audio.play();
+  await tick();
+  assert.equal(attempts, 1);
+  assert.equal(audio.paused, false);
+  assert.equal(audio.error, null);
+  t.mock.timers.tick(250);
+  await tick();
+  assert.equal(attempts, 2);
+  assert.equal(audio.paused, false);
+  assert.equal(nodes.length, 1);
+  assert.equal(
+    nodes[0].port.commands.filter((x) => x.type === "chunk").length,
+    11,
+  );
+});
+
+test("repeat prepares the next twenty seconds after the tail and keeps the decoded window bounded", async (t) => {
+  const { audio, nodes } = fixture(t);
+  const parts: number[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const part = new URL(url).searchParams.get("stream");
+    if (part === "manifest") return Response.json(longTrack);
+    parts.push(Number(part));
+    return partBytes();
+  });
+  audio.src = "/demo";
+  audio.loop = true;
+  await audio.play();
+  await tick();
+  audio.currentTime = 234;
+  await tick();
+  parts.length = 0;
+  const port = nodes[0].port;
+  const generation = port.commands.findLast(
+    (c) => c.type === "seek",
+  )!.generation;
+  for (let second = 236; second < 250; second += 2) {
+    port.onmessage?.({
+      data: {
+        generation,
+        frame: second * 48000,
+        playing: true,
+        clock: 0,
+        loops: 0,
+      },
+    });
+    await tick();
+  }
+  assert.deepEqual(parts, [3, 4, 5, 6, 7, 8, 9]);
+  const live = new Set<number>();
+  for (const command of port.commands) {
+    if (command.type === "chunk") live.add(command.index!);
+    if (command.type === "evict")
+      for (const i of command.indices!) live.delete(i);
+    assert.ok(live.size <= 18);
+  }
+  assert.ok(live.has(124));
+  for (let i = 0; i < 10; i++) assert.ok(live.has(i));
+  port.onmessage?.({
+    data: { generation, frame: 128, playing: true, clock: 0, loops: 1 },
+  });
+  await tick();
+  assert.equal(audio.currentTime, 128 / 48000);
+  assert.equal(audio.paused, false);
+  assert.equal(parts.at(-1), 10);
+});
+
+test("network retries respect source cancellation and stop immediately on revision mismatch", async (t) => {
+  const { audio } = fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const { pathname, searchParams } = new URL(url);
+    if (searchParams.get("stream") === "manifest")
+      return Response.json(manifest);
+    calls.push(pathname);
+    if (pathname === "/old") throw new TypeError("Network error");
+    return new Response(null, { status: 409 });
+  });
+  audio.src = "/old";
+  await tick();
+  audio.src = "/changed";
+  await tick();
+  t.mock.timers.tick(30000);
+  await tick();
+  assert.deepEqual(calls, ["/old", "/changed"]);
+  assert.ok(audio.error);
+});
+
+test("background suspension freezes progress and foreground recovery respects Pause", async (t) => {
+  const page = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: page,
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, "document");
+  });
+  const { audio, context, nodes } = fixture(t);
+  let resumes = 0,
+    waiting = 0,
+    playing = 0;
+  Object.assign(context, {
+    resume: async () => {
+      resumes++;
+    },
+  });
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    url.includes("manifest") ? Response.json(longTrack) : partBytes(),
+  );
+  audio.src = "/demo";
+  await audio.play();
+  await tick();
+  audio.addEventListener("waiting", () => waiting++);
+  audio.addEventListener("playing", () => playing++);
+  const suspend = () => {
+    Object.assign(context, { state: "suspended" });
+    context.dispatchEvent(new Event("statechange"));
+  };
+  Object.assign(context, { currentTime: 3 });
+  suspend();
+  assert.equal(waiting, 1);
+  assert.equal(resumes, 0);
+  page.visibilityState = "visible";
+  page.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(resumes, 1);
+  Object.assign(context, { state: "running" });
+  context.dispatchEvent(new Event("statechange"));
+  assert.equal(playing, 0);
+  const port = nodes[0].port;
+  const generation = port.commands.findLast(
+    (c) => c.type === "seek",
+  )!.generation;
+  port.onmessage?.({
+    data: { generation, frame: 3 * 48000, playing: true, clock: 3, loops: 0 },
+  });
+  assert.equal(playing, 1);
+  page.visibilityState = "hidden";
+  suspend();
+  audio.pause();
+  page.visibilityState = "visible";
+  page.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(resumes, 1);
+  assert.equal(audio.paused, true);
+});
+
+test("release retry after an output failure resumes the track without counting a new play", async (t) => {
+  const { audio, nodes } = fixture(t);
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    url.includes("manifest") ? Response.json(longTrack) : partBytes(),
+  );
+  let plays = 0;
+  const playback = new ReleasePlayback(
+    (media) => media.play(),
+    () => plays++,
+  );
+  const detach = playback.attach(audio);
+  playback.start(
+    {
+      releaseId: "release",
+      url: "/release",
+      title: "Release",
+      artwork: null,
+      countPlays: true,
+      tracks: [
+        { id: "one", title: "One", artist: "Artist", duration: 250, gainDb: 0 },
+      ],
+    },
+    "one",
+  );
+  await tick();
+  playback.seek(32);
+  await tick();
+  nodes[0].onprocessorerror?.();
+  assert.equal(playback.getSnapshot().status, "error");
+  await playback.play();
+  await tick();
+  assert.equal(nodes.length, 2);
+  assert.equal(playback.getSnapshot().status, "playing");
+  assert.equal(audio.currentTime, 32);
+  assert.equal(plays, 1);
+  detach();
+});
+
+test("a persistent outage ends the retry cycle and leaves the player ready for manual retry", async (t) => {
+  const { audio } = fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0,
+    requests = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "fetch", async () => {
+    requests++;
+    return new Response(null, { status: 503 });
+  });
+  audio.src = "/demo";
+  await tick();
+  for (now = 250; now <= 30_000; now += 250) {
+    t.mock.timers.tick(250);
+    await tick();
+  }
+  assert.ok(requests > 1 && requests < 12);
+  assert.ok(audio.error);
+  assert.equal(audio.paused, true);
+  t.mock.method(globalThis, "fetch", async (url: string) =>
+    url.includes("manifest") ? Response.json(longTrack) : partBytes(),
+  );
+  await audio.play();
+  await tick();
+  assert.equal(audio.error, null);
+  assert.equal(audio.paused, false);
 });

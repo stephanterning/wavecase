@@ -58,6 +58,25 @@ export class StreamRenderer {
     );
   }
   render(outputs: Float32Array[]) {
+    // After an underrun, wait for three contiguous parts (or the rest of the
+    // track). Keep the exact sample position and leave normal starts alone.
+    if (this.waiting && this.playing) {
+      const count = Math.ceil(this.frames / streamChunkFrames);
+      let i =
+        this.frame === this.frames
+          ? count
+          : Math.floor(this.frame / streamChunkFrames);
+      for (let n = 0; n < 3; n++, i++) {
+        if (i === count) {
+          if (!this.loop) break;
+          i = 0;
+        }
+        if (!this.chunks.has(i)) {
+          for (const channel of outputs) channel.fill(0);
+          return;
+        }
+      }
+    }
     for (let i = 0; i < outputs[0].length; i++) {
       if (this.playing && this.frame >= this.frames) {
         if (this.loop) {
