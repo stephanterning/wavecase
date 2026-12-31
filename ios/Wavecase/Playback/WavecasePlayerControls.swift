@@ -1,4 +1,5 @@
 import AVKit
+import MediaPlayer
 import SwiftUI
 import UIKit
 
@@ -305,6 +306,15 @@ private struct PlaybackPositionSlider: UIViewRepresentable {
 
         func updateValueLabel(_ slider: UISlider) {
             slider.accessibilityValue = "\(wavecasePlaybackTime(seconds(slider))) of \(wavecasePlaybackTime(owner.duration))"
+            #if DEBUG && targetEnvironment(simulator)
+            // The UI test runner can't read the app's Now Playing center directly.
+            if ProcessInfo.processInfo.environment["WAVECASE_QA_NOW_PLAYING"] == "1",
+               let info = MPNowPlayingInfoCenter.default().nowPlayingInfo,
+               let time = info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double,
+               let rate = info[MPNowPlayingInfoPropertyPlaybackRate] as? Double {
+                slider.accessibilityValue?.append(", Now Playing: \(time) at \(rate)")
+            }
+            #endif
         }
 
         private func seconds(_ slider: UISlider) -> Double { Double(slider.value) * owner.duration }

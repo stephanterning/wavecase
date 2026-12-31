@@ -222,7 +222,7 @@ final class WavecaseFlows: XCTestCase {
     @MainActor
     func testNowPlayingSeeksAcrossRepeatedDemoLoops() throws {
         let fixture = try Fixture.load()
-        let app = launch()
+        let app = launch(inspectNowPlaying: true)
         app.open(try fixture.link("/s/\(fixture.share)"))
         let play = app.buttons["Play"].firstMatch
         try require(play)
@@ -256,9 +256,11 @@ final class WavecaseFlows: XCTestCase {
                 .press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
             // A drag is relative to the moving thumb. Allow the actual
             // remaining audio to play, then require progress past zero.
-            try requirePlaybackPosition(slider, in: 220...239, timeout: 4)
+            try requirePlaybackPosition(slider, in: 220...239, nowPlaying: 215...240, timeout: 4)
             let remaining = 240 - (try XCTUnwrap(playbackElapsed(slider)))
-            try requirePlaybackPosition(slider, in: 1...8, timeout: TimeInterval(remaining + 4))
+            // A repeated zero with unchanged metadata and rate is insufficient.
+            // Check the fresh time published to iOS, not just the app's slider.
+            try requirePlaybackPosition(slider, in: 1...8, nowPlaying: 1...8, timeout: TimeInterval(remaining + 4))
         }
         // A loop can start normally and stall when its initial buffer drains.
         // Let it continue without a seek, pause or manual restart.
@@ -776,9 +778,10 @@ final class WavecaseFlows: XCTestCase {
     }
 
     @MainActor
-    private func launch(owner: Fixture? = nil) -> XCUIApplication {
+    private func launch(owner: Fixture? = nil, inspectNowPlaying: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["WAVECASE_QA_RUN"] = "1"
+        if inspectNowPlaying { app.launchEnvironment["WAVECASE_QA_NOW_PLAYING"] = "1" }
         if let owner {
             app.launchEnvironment["WAVECASE_QA_ORIGIN"] = owner.origin.absoluteString
             app.launchEnvironment["WAVECASE_QA_BEARER"] = owner.bearer
@@ -847,11 +850,20 @@ final class WavecaseFlows: XCTestCase {
     }
 
     @MainActor
-    private func requirePlaybackPosition(_ slider: XCUIElement, in range: ClosedRange<Int>, timeout: TimeInterval = 10,
+    private func requirePlaybackPosition(_ slider: XCUIElement, in range: ClosedRange<Int>,
+                                         nowPlaying: ClosedRange<Double>? = nil, timeout: TimeInterval = 10,
                                          file: StaticString = #filePath, line: UInt = #line) throws {
         let sought = NSPredicate { [self] object, _ in
-            guard let slider = object as? XCUIElement else { return false }
-            return playbackElapsed(slider).map(range.contains) == true
+            guard let slider = object as? XCUIElement, let elapsed = playbackElapsed(slider),
+                  range.contains(elapsed) else { return false }
+            guard let nowPlaying else { return true }
+            // During an asynchronous seek the slider can preview the target
+            // before the app has published the new position and playback rate.
+            guard let value = slider.value as? String,
+                  let timing = value.components(separatedBy: ", Now Playing: ").last else { return false }
+            let fields = timing.components(separatedBy: " at ")
+            guard fields.count == 2, let time = Double(fields[0]) else { return false }
+            return nowPlaying.contains(time) && Double(fields[1]) == 1
         }
         let expectation = XCTNSPredicateExpectation(predicate: sought, object: slider)
         let result = XCTWaiter.wait(for: [expectation], timeout: timeout)

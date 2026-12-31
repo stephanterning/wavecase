@@ -649,6 +649,7 @@ final class WavecasePlayback {
 
     private func tick(_ time: Double, audio: PreparedAudio) {
         guard isPlaying, time.isFinite, seeking == nil, resuming == nil, !endReached, !needsReload else { return }
+        let previous = elapsed
         elapsed = min(max(0, time), duration)
         let actual = audio.player.timeControlStatus == .playing
         if actual {
@@ -658,7 +659,12 @@ final class WavecasePlayback {
             audibleStartPosition = elapsed
         }
         let actualRate = actual ? Double(audio.player.rate) : 0
-        if lastPublishedRate != actualRate { publishNowPlaying() }
+        // A queue wrap need not change rate. Report a backwards jump even if
+        // it precedes the end notification, then confirm the new timeline
+        // once a full second has played, away from the zero-time handoff.
+        let wrapped = elapsed < previous
+        let started = previous < 1 && elapsed >= 1
+        if lastPublishedRate != actualRate || (actual && (wrapped || started)) { publishNowPlaying() }
         if actual {
             // The media clock can run past the last delivered samples before
             // AVPlayer reports a stall. Stop just before the contiguous audio ends.
