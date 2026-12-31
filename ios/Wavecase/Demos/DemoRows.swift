@@ -100,7 +100,14 @@ struct DemoRow<Destination: View>: View {
             .disabled(playable == nil && !active)
             .accessibilityLabel(playing ? "Pause \(demo.title)" : "Play \(demo.title)")
 
-            destination(DemoRowIdentity(client: client, demo: demo))
+            VStack(alignment: .leading, spacing: 4) {
+                destination(DemoRowIdentity(client: client, demo: demo))
+                if let failed = player.errorItem, failed.scopeID == demo.id,
+                   failed.installation == client.installation.origin, failed.authorization == client.authorization,
+                   let error = player.error {
+                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
 
             Button {
                 Task {

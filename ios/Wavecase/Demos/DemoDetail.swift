@@ -207,7 +207,7 @@ struct NativeDemoView: View {
                 let represented = page.item(version, client: client)
                 if let duration = version.duration, let peaks = version.peaks, !peaks.isEmpty {
                     NativeWaveform(peaks: peaks, duration: duration,
-                                   position: player.item?.sameSource(as: represented) == true ? player.elapsed : 0) { position in
+                                   position: player.item?.sameSource(as: represented) == true ? player.displayedPosition : 0) { position in
                         if player.item?.sameSource(as: represented) == true && player.isPlaying {
                             player.seek(to: position)
                         } else {
@@ -625,7 +625,7 @@ struct NativeDemoView: View {
         let destination = page.item(version, client: client)
         if !version.ready {
             if player.loadingItem?.sharesScope(with: destination) == true { player.cancelPreparation() }
-        } else if player.item?.sharesScope(with: destination) == true {
+        } else if player.item?.sharesScope(with: destination) == true || player.loadingItem?.sharesScope(with: destination) == true {
             player.switchVersion(to: destination)
         }
     }

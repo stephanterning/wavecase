@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -23,7 +24,7 @@ struct WavecasePlayerControls: View {
         return seconds.isFinite ? max(0, seconds) : 0
     }
 
-    private var position: Double { representsPlayback ? player.elapsed : 0 }
+    private var position: Double { representsPlayback ? player.displayedPosition : 0 }
     private var playing: Bool { representsPlayback && player.isPlaying }
     private var preparingRepresentedItem: Bool {
         representedItem.map { player.loadingItem?.sameSource(as: $0) == true } ?? false
@@ -99,6 +100,7 @@ struct WavecasePlayerControls: View {
                 forwardButton
                 repeatButton
                 downloadButton
+                audioOutput
             }
             VStack(spacing: 4) {
                 HStack(spacing: 8) {
@@ -109,6 +111,7 @@ struct WavecasePlayerControls: View {
                 HStack(spacing: 8) {
                     backwardButton
                     forwardButton
+                    audioOutput
                 }
             }
         }
@@ -188,6 +191,11 @@ struct WavecasePlayerControls: View {
 
     private var repeatButton: some View {
         WavecaseRepeatButton(player: player)
+    }
+
+    private var audioOutput: some View {
+        AudioRoutePicker()
+            .frame(width: 44, height: 44)
     }
 
     @ViewBuilder
@@ -303,6 +311,17 @@ private struct PlaybackPositionSlider: UIViewRepresentable {
     }
 }
 
+private struct AudioRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.prioritizesVideoDevices = false
+        picker.accessibilityIdentifier = "playback.output"
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
 private struct WavecaseRepeatButton: View {
     @Bindable var player: WavecasePlayback
 
@@ -322,14 +341,18 @@ struct WavecaseMiniPlayer: View {
     let player: WavecasePlayback
     var open: () -> Void = {}
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if let item = player.item {
+            let status = player.isBuffering ? "Buffering…" : player.error
+            let subtitle = item.version ?? (item.artist.isEmpty ? nil : item.artist)
+            let time = "\(wavecasePlaybackTime(player.displayedPosition)) of \(wavecasePlaybackTime(player.duration))"
             VStack(spacing: 0) {
                 HStack(spacing: 4) {
                     Button(action: open) {
                         HStack(spacing: 10) {
-                            if let artwork = player.artwork {
+                            if let artwork = player.artwork, !typeSize.isAccessibilitySize {
                                 Image(uiImage: artwork)
                                     .resizable()
                                     .scaledToFill()
@@ -338,9 +361,10 @@ struct WavecaseMiniPlayer: View {
                                     .accessibilityHidden(true)
                             }
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(item.title).font(.subheadline.weight(.semibold))
-                                if let subtitle = item.version ?? (item.artist.isEmpty ? nil : item.artist) {
-                                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                                Text(typeSize.isAccessibilitySize ? status ?? item.title : item.title)
+                                    .font(.subheadline.weight(.semibold))
+                                if !typeSize.isAccessibilitySize, let detail = status ?? subtitle {
+                                    Text(detail).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             .lineLimit(1)
@@ -351,8 +375,11 @@ struct WavecaseMiniPlayer: View {
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel([item.title, subtitle].compactMap { $0 }.joined(separator: ", "))
                     .accessibilityHint("Opens Now Playing")
-                    .accessibilityValue("\(wavecasePlaybackTime(player.elapsed)) of \(wavecasePlaybackTime(player.duration))")
+                    .accessibilityValue([status, time].compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityAction(named: "Back 15 seconds") { player.step(by: -15) }
+                    .accessibilityAction(named: "Forward 15 seconds") { player.step(by: 15) }
                     .accessibilityIdentifier("now-playing-item")
                     Button(player.isPlaying ? "Pause" : "Play",
                            systemImage: player.isPlaying ? "pause.fill" : "play.fill",
@@ -360,7 +387,7 @@ struct WavecaseMiniPlayer: View {
                         .labelStyle(.iconOnly)
                         .frame(minWidth: 44, minHeight: 44)
                         .buttonStyle(.borderless)
-                    if placement != .inline {
+                    if placement != .inline && !typeSize.isAccessibilitySize {
                         if player.hasNext {
                             Button("Next track", systemImage: "forward.end.fill", action: player.next)
                                 .labelStyle(.iconOnly)
@@ -371,7 +398,7 @@ struct WavecaseMiniPlayer: View {
                     }
                 }
                 if placement != .inline && player.duration > 0 {
-                    ProgressView(value: min(1, max(0, player.elapsed / player.duration)))
+                    ProgressView(value: min(1, max(0, player.displayedPosition / player.duration)))
                         .progressViewStyle(.linear)
                         .tint(Color.secondary)
                         .padding(.bottom, 3)
@@ -479,7 +506,8 @@ struct WavecaseNowPlaying: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             } else {
-                ContentUnavailableView("Nothing Playing", systemImage: "music.note")
+                ContentUnavailableView("Nothing Playing", systemImage: "music.note",
+                                       description: player.error.map { Text($0) })
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             }
         }

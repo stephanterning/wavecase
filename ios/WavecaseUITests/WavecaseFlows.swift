@@ -12,6 +12,7 @@ final class WavecaseFlows: XCTestCase {
         let unavailable: String
         let release: String
         let expectMeasuredDownload: Bool?
+        let expectPlaybackOutage: Bool?
 
         static func load() throws -> Self {
             guard let raw = ProcessInfo.processInfo.environment["WAVECASE_FIXTURE"] else {
@@ -180,11 +181,42 @@ final class WavecaseFlows: XCTestCase {
         try require(app.navigationBars["Now Playing"])
         let nowPlayingTimeline = app.sliders["playback.position"].firstMatch
         try require(nowPlayingTimeline)
+        try require(app.descendants(matching: .any)["playback.output"].firstMatch)
         let destination = nowPlayingTimeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
         nowPlayingTimeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.1, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.2)
         try requirePlaybackPosition(nowPlayingTimeline, in: 155...205)
         snapshot("Now Playing timeline", in: app)
+    }
+
+    @MainActor
+    func testPlaybackRecoversFromRangeOutage() throws {
+        let fixture = try Fixture.load()
+        guard fixture.expectPlaybackOutage == true else {
+            throw XCTSkip("Run with the temporary range outage described in ios/README.md.")
+        }
+        let app = launch()
+        app.open(try fixture.link("/s/\(fixture.share)"))
+        let play = app.buttons["Play"].firstMatch
+        try require(play)
+        play.tap()
+        let slider = app.sliders["playback.position"].firstMatch
+        try require(slider)
+        try advances(slider)
+
+        let buffering = app.descendants(matching: .any)["Buffering…"].firstMatch
+        try require(buffering, timeout: 22)
+        let miniPlayer = app.buttons["now-playing-item"].firstMatch
+        XCTAssertTrue((miniPlayer.value as? String)?.contains("Buffering…") == true)
+        let stopped = try XCTUnwrap(playbackElapsed(slider))
+        // The proxy holds back all ranges past the first 12–18 seconds.
+        // The clock must stop with the audio and recover without a manual Play.
+        XCTAssertTrue((9...18).contains(stopped))
+        XCTAssertTrue(buffering.waitForNonExistence(timeout: 22))
+        try requirePlaybackPosition(slider, in: stopped...(stopped + 3), timeout: 2)
+        try requirePlaybackPosition(slider, in: (stopped + 8)...(stopped + 12), timeout: 12)
+        XCTAssertFalse(buffering.exists)
+        XCTAssertFalse((miniPlayer.value as? String)?.contains("Buffering…") == true)
     }
 
     @MainActor
@@ -683,6 +715,14 @@ final class WavecaseFlows: XCTestCase {
         snapshot("Public release", in: app)
         first.tap()
         try require(app.buttons["Pause Opening Signal"].firstMatch)
+        // Repeat persists across demos and releases. Exercise switching it
+        // off during playback before expecting the queue to advance.
+        let repeatTrack = app.descendants(matching: .any)["Repeat track"].firstMatch
+        try require(repeatTrack)
+        let wasRepeating = repeatTrack.value as? String == "On"
+        if wasRepeating { repeatTrack.tap() }
+        defer { if wasRepeating { repeatTrack.tap() } }
+        XCTAssertEqual(repeatTrack.value as? String, "Off")
         try require(app.buttons["Pause Closing Signal"].firstMatch, timeout: 22)
         XCTAssertFalse(app.buttons["Play Credits Only"].exists)
     }

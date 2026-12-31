@@ -185,6 +185,9 @@ struct NativePublicReleaseView: View {
                     VStack { playbackButtons(data, playable: playable, loaded: loaded, preparing: preparing, playing: playing) }
                 }
                 .listRowBackground(Color.clear)
+                if matchesRelease(player.errorItem, scope: scope), let error = player.error {
+                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
     }

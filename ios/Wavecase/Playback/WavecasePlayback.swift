@@ -24,7 +24,7 @@ final class WavecasePlayback {
     private(set) var item: WavecaseAudioItem?
     private(set) var loadingItem: WavecaseAudioItem?
     private(set) var isPlaying = false
-    private(set) var isBuffering = false
+    var isBuffering: Bool { resuming != nil }
     private(set) var elapsed: Double = 0
     private(set) var duration: Double = 0
     private(set) var error: String?
@@ -51,14 +51,18 @@ final class WavecasePlayback {
     @ObservationIgnored private var preparing: PreparedAudio?
     @ObservationIgnored private var pictureLoad: Task<Void, Never>?
     @ObservationIgnored private var accessCheck: Task<Void, Never>?
-    @ObservationIgnored private var resuming: Task<Void, Never>?
+    private var resuming: Task<Void, Never>?
     @ObservationIgnored private var seeking: Task<Void, Never>?
     @ObservationIgnored private var seekID = UUID()
-    @ObservationIgnored private var seekTarget: Double?
+    private var seekTarget: Double?
+    var displayedPosition: Double { seekTarget ?? elapsed }
     @ObservationIgnored private var queue: ReleaseQueue?
     @ObservationIgnored private var endReached = false
     @ObservationIgnored private var retryTransition: (() -> Void)?
     @ObservationIgnored private var needsReload = false
+    // Audio session changes can block. Serialize activation and deactivation
+    // off the UI and resource-loading queues, including on iOS 26.
+    private let sessionQueue = DispatchQueue(label: "Wavecase.AudioSession", qos: .userInitiated)
     @ObservationIgnored private var audioSessionActive = false
     @ObservationIgnored private var firstAudibleStart = true
     @ObservationIgnored private var audibleStartPosition = 0.0
@@ -107,15 +111,12 @@ final class WavecasePlayback {
 
     func switchVersion(to item: WavecaseAudioItem, at seconds: Double? = nil) {
         if let installed = self.item, item.sameSource(as: installed) {
+            if loadingItem != nil { cancelPreparation() }
             if let seconds { seek(to: seconds) }
-            if loadingItem != nil {
-                cancelTransition()
-                isPlaying = current?.player.timeControlStatus != .paused
-            }
             return
         }
         let fromSameDemo = self.item.map { item.sharesScope(with: $0) } ?? false
-        let requestedPendingSource = loadingItem?.sameSource(as: item) == true
+        let requestedPendingSource = loadingItem?.sharesScope(with: item) == true
         prepare(
             item, at: seconds, switchingVersion: fromSameDemo,
             newQueue: nil, playing: (fromSameDemo || requestedPendingSource) && isPlaying
@@ -127,6 +128,7 @@ final class WavecasePlayback {
     }
 
     func resume() {
+        resumeAfterInterruption = false
         if loadingItem != nil && (current == nil || endReached) {
             isPlaying = true
             return
@@ -147,37 +149,52 @@ final class WavecasePlayback {
             prepare(item, at: endReached ? 0 : elapsed, switchingVersion: false, newQueue: queue, playing: true)
             return
         }
-        if current.player.timeControlStatus == .playing && !endReached { return }
-        resuming?.cancel()
-        resumeAfterInterruption = false
+        if endReached {
+            isPlaying = true
+            firstAudibleStart = true
+            seek(to: 0, resumeAfter: true)
+            return
+        }
+        if current.player.timeControlStatus == .playing || resuming != nil { return }
         error = nil
         errorItem = nil
         isPlaying = true
+        resume(current, item: item, afterStall: false)
+    }
+
+    private func resume(_ audio: PreparedAudio, item: WavecaseAudioItem, afterStall: Bool) {
         resuming = Task { [weak self] in
             guard let self else { return }
+            defer { if !Task.isCancelled { resuming = nil } }
             do {
-                try await current.resource.revalidate()
-                guard !Task.isCancelled, self.current === current, isPlaying else { return }
-                if endReached {
-                    guard await current.seek(to: 0) else { throw AudioResource.Failure.unavailable }
-                    guard !Task.isCancelled, self.current === current, isPlaying else { return }
-                    endReached = false
-                    firstAudibleStart = true
-                    audibleStartPosition = 0
-                    elapsed = 0
+                if !afterStall { try await audio.resource.revalidate() }
+                try Task.checkCancellation()
+                try await audio.waitForBuffer(at: elapsed, afterStall: afterStall)
+                guard !Task.isCancelled, current === audio, isPlaying else { return }
+                if !audioSessionActive {
+                    await activateAudioSession(for: item)
+                    guard !Task.isCancelled, current === audio, isPlaying else { return }
                 }
-                guard activateAudioSession() else { return }
-                current.player.play()
+                // A delayed pause can leave the media clock past the last
+                // delivered sample. Resume at the confirmed playhead instead.
+                if audio.player.currentTime().seconds > elapsed + 0.25, audio.hasBufferedAudio(at: elapsed) {
+                    audio.start(atPreparedPosition: elapsed)
+                } else {
+                    audio.player.play()
+                }
                 publishNowPlaying()
             } catch {
-                guard !Task.isCancelled, self.current === current else { return }
-                isPlaying = false
+                guard !Task.isCancelled, current === audio else { return }
                 if case let AudioResource.Failure.accessLost(session) = error {
                     learnedAccessLoss(for: item, session: session)
+                } else if afterStall {
+                    playbackFailed(for: audio)
                 } else {
+                    isPlaying = false
                     self.error = "Audio could not resume. Check the connection and try again."
                     errorItem = item
                     publishNowPlaying()
+                    releaseSessionIfIdleInBackground()
                 }
             }
         }
@@ -186,7 +203,8 @@ final class WavecasePlayback {
     func cancelPreparation() {
         guard loadingItem != nil else { return }
         cancelTransition()
-        isPlaying = current.map { $0.player.timeControlStatus != .paused } ?? false
+        isPlaying = current.map { $0.player.timeControlStatus != .paused || resuming != nil } ?? false
+        if current == nil { unregisterSystemPlayback() }
     }
 
     func pause() {
@@ -226,6 +244,8 @@ final class WavecasePlayback {
         playing: Bool
     ) {
         cancelTransition()
+        observeAudioSession()
+        resumeAfterInterruption = false
         retryTransition = nil
         let id = transitionID
         loadingItem = candidate
@@ -243,6 +263,8 @@ final class WavecasePlayback {
 
                 let alignedStart = try await alignPreparedAudio(audio, position: position, preserve: switchingVersion)
                 try Task.checkCancellation()
+                if isPlaying && !audioSessionActive { await activateAudioSession(for: candidate) }
+                try Task.checkCancellation()
                 guard transitionID == id else { audio.close(); return }
                 preparing = nil
                 install(audio, item: candidate, switchingVersion: switchingVersion, queue: newQueue, alignedStart: alignedStart)
@@ -252,7 +274,9 @@ final class WavecasePlayback {
                 preparing = nil
                 loadingItem = nil
                 transition = nil
-                isPlaying = current?.player.rate ?? 0 > 0 || current?.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                isPlaying = current.map { $0.player.timeControlStatus != .paused || resuming != nil } ?? false
+                if current == nil { unregisterSystemPlayback() }
+                releaseSessionIfIdleInBackground()
                 if case let AudioResource.Failure.accessLost(session) = error {
                     learnedAccessLoss(for: candidate, session: session)
                 } else {
@@ -288,13 +312,15 @@ final class WavecasePlayback {
         let resource = try AudioResource(item: candidate) { [weak self] session in
             self?.learnedAccessLoss(for: candidate, session: session)
         }
-        let audio = PreparedAudio(resource: resource)
+        let asset = resource.makeAsset()
+        let audio = PreparedAudio(resource: resource, asset: asset)
         retainCandidate(audio)
-        audio.player.automaticallyWaitsToMinimizeStalling = true
+        // AVPlayer cannot predict network throughput when our resource loader
+        // supplies the bytes. Recover from starvation using actual loaded time.
+        audio.player.automaticallyWaitsToMinimizeStalling = false
         audio.player.actionAtItemEnd = .pause
         audio.player.allowsExternalPlayback = false
         try await resource.revalidate()
-        let asset = resource.asset
         async let end = asset.load(.duration)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard let track = tracks.first else { throw AudioResource.Failure.unavailable }
@@ -303,9 +329,9 @@ final class WavecasePlayback {
             throw AudioResource.Failure.unavailable
         }
         audio.duration = measuredDuration
-        audio.template.audioMix = try playbackMix(track: track, gainDB: candidate.gainDB)
-        audio.template.preferredForwardBufferDuration = 20
-        audio.player.insert(audio.template, after: nil)
+        audio.activeItem.audioMix = try playbackMix(track: track, gainDB: candidate.gainDB)
+        audio.activeItem.preferredForwardBufferDuration = 20
+        audio.player.insert(audio.activeItem, after: nil)
         try await audio.waitUntilReady()
         return audio
     }
@@ -351,8 +377,7 @@ final class WavecasePlayback {
         flushInterval()
         let alreadyStarted = needsReload && self.item?.sameSource(as: item) == true && !endReached && !firstAudibleStart
         cancelSeek()
-        resuming?.cancel()
-        resuming = nil
+        cancelResume()
         if switchingVersion, !needsReload, let current, let outgoing = self.item {
             current.freezeForReuse()
             recent = (outgoing, current)
@@ -380,11 +405,11 @@ final class WavecasePlayback {
         registerSystemPlayback()
         applyRepeat()
         if switchingVersion { emit(.versionChanged, position: elapsed) }
-        if isPlaying, activateAudioSession() {
+        if isPlaying {
             if let alignedStart {
                 audio.start(atPreparedPosition: alignedStart)
             } else {
-                audio.player.playImmediately(atRate: 1)
+                audio.player.play()
             }
         }
         publishNowPlaying()
@@ -394,15 +419,14 @@ final class WavecasePlayback {
 
     private func pause(record: Bool) {
         let wasPlaying = isPlaying
-        if let current { tick(current.player.currentTime().seconds, audio: current) }
-        resuming?.cancel()
-        resuming = nil
+        if let current, resuming == nil { tick(current.player.currentTime().seconds, audio: current) }
+        cancelResume()
         isPlaying = false
         current?.player.pause()
-        isBuffering = false
         flushInterval()
         if record && wasPlaying && !firstAudibleStart { emit(.pause, position: elapsed) }
         publishNowPlaying()
+        releaseSessionIfIdleInBackground()
     }
 
     private func seek(to seconds: Double, resumeAfter: Bool) {
@@ -418,6 +442,8 @@ final class WavecasePlayback {
             return
         }
         if seeking == nil { tick(current.player.currentTime().seconds, audio: current) }
+        let restart = resumeAfter || resuming != nil
+        cancelResume()
         cancelSeek()
         flushInterval()
         let id = seekID
@@ -437,12 +463,15 @@ final class WavecasePlayback {
                 error = "The playback position could not be changed. Try again."
                 errorItem = item
             }
-            if resumeAfter && isPlaying && position < duration && succeeded {
+            if isPlaying && position < duration && succeeded && (restart || current.player.timeControlStatus == .paused) {
                 resume()
             } else if position >= duration && succeeded {
                 pause(record: false)
             } else {
-                if resumeAfter && current.player.timeControlStatus != .playing { isPlaying = false }
+                if !succeeded && current.player.timeControlStatus != .playing {
+                    isPlaying = false
+                    current.player.pause()
+                }
                 publishNowPlaying()
             }
         }
@@ -475,8 +504,8 @@ final class WavecasePlayback {
             publishNowPlaying()
             return
         }
+        cancelResume()
         endReached = true
-        isBuffering = false
         elapsed = duration
         if loadingItem == nil {
             if repeatOne, let item {
@@ -488,6 +517,7 @@ final class WavecasePlayback {
                 return
             }
             isPlaying = false
+            deactivateAudioSession()
         }
         publishNowPlaying()
     }
@@ -495,6 +525,7 @@ final class WavecasePlayback {
     private func playbackFailed(for audio: PreparedAudio) {
         guard current === audio, !needsReload else { return }
         needsReload = true
+        cancelResume()
         cancelSeek()
         if loadingItem == nil {
             pause(record: false)
@@ -541,12 +572,16 @@ final class WavecasePlayback {
         seekTarget = nil
     }
 
+    private func cancelResume() {
+        resuming?.cancel()
+        resuming = nil
+    }
+
     private func stopPlayback() {
         flushInterval()
         cancelTransition()
         cancelSeek()
-        resuming?.cancel()
-        resuming = nil
+        cancelResume()
         pictureLoad?.cancel()
         pictureLoad = nil
         accessCheck?.cancel()
@@ -564,17 +599,13 @@ final class WavecasePlayback {
         hasNext = false
         hasPrevious = false
         isPlaying = false
-        isBuffering = false
         endReached = false
         needsReload = false
         firstAudibleStart = true
         audibleStartPosition = 0
         resumeAfterInterruption = false
         unregisterSystemPlayback()
-        if audioSessionActive {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            audioSessionActive = false
-        }
+        deactivateAudioSession()
     }
 
     private func checkAccess(for audio: PreparedAudio, item: WavecaseAudioItem) {
@@ -603,10 +634,11 @@ final class WavecasePlayback {
                 self?.tick(time, audio: audio)
             }, transportChanged: { [weak self, weak audio] in
                 guard let self, let audio, self.current === audio else { return }
-                // Use the periodic observer's time. A synchronous currentTime()
-                // during loop preparation can block the resource loader's queue.
+                // Only the periodic observer advances the published position.
                 self.tick(self.elapsed, audio: audio)
                 self.publishNowPlaying()
+            }, stalled: { [weak self, weak audio] in
+                if let audio { self?.waitForRefill(audio) }
             }, finished: { [weak self, weak audio] in
                 if let audio { self?.reachedEnd(audio) }
             }, failed: { [weak self, weak audio] in
@@ -616,10 +648,9 @@ final class WavecasePlayback {
     }
 
     private func tick(_ time: Double, audio: PreparedAudio) {
-        guard time.isFinite, seeking == nil, !endReached else { return }
+        guard isPlaying, time.isFinite, seeking == nil, resuming == nil, !endReached, !needsReload else { return }
         elapsed = min(max(0, time), duration)
         let actual = audio.player.timeControlStatus == .playing
-        isBuffering = isPlaying && !actual && audio.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         if actual {
             recordAudibleProgress(to: elapsed)
         } else {
@@ -628,6 +659,24 @@ final class WavecasePlayback {
         }
         let actualRate = actual ? Double(audio.player.rate) : 0
         if lastPublishedRate != actualRate { publishNowPlaying() }
+        if actual {
+            // The media clock can run past the last delivered samples before
+            // AVPlayer reports a stall. Stop just before the contiguous audio ends.
+            if let end = audio.bufferedEnd(at: elapsed), end < duration - 0.05, end - elapsed < 1.5 {
+                waitForRefill(audio)
+            }
+        } else if audio.player.timeControlStatus == .waitingToPlayAtSpecifiedRate ||
+                    audio.player.currentItem?.isPlaybackBufferEmpty == true {
+            waitForRefill(audio)
+        }
+    }
+
+    private func waitForRefill(_ audio: PreparedAudio) {
+        guard current === audio, let item, isPlaying, !endReached, !needsReload, audioSessionActive,
+              seeking == nil, resuming == nil else { return }
+        flushInterval()
+        audio.player.pause()
+        resume(audio, item: item, afterStall: true)
     }
 
     private func recordAudibleProgress(to position: Double) {
@@ -673,42 +722,28 @@ private struct ReleaseQueue {
 @MainActor
 private final class PreparedAudio {
     let resource: AudioResource
-    let template: AVPlayerItem
+    private(set) var activeItem: AVPlayerItem
     let player = AVQueuePlayer()
     var duration: Double = 0
-    var isLooping: Bool {
-        guard let looper else { return false }
-        return looper.status != .failed && looper.status != .cancelled
-    }
-    private var looper: AVPlayerLooper?
+    var isLooping: Bool { player.actionAtItemEnd == .advance }
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
-    private var stallTimeout: Task<Void, Never>?
     private var itemObservation: NSKeyValueObservation?
     private var itemStatusObservation: NSKeyValueObservation?
     private var notifications: [NSObjectProtocol] = []
 
-    init(resource: AudioResource) {
+    init(resource: AudioResource, asset: AVURLAsset) {
         self.resource = resource
-        template = AVPlayerItem(asset: resource.asset)
-        resource.hasEnoughAudioAhead = { [weak self] in
-            guard let self, let item = player.currentItem, duration > 0, !item.isPlaybackBufferEmpty else { return false }
-            // After a loop, isPlaybackBufferFull can stay true for the previous
-            // pass until the new one runs dry. Only count contiguous audio ahead
-            // of the current playhead, capped at the end of this pass.
-            return hasBufferedAudio(
-                at: item.currentTime().seconds, ahead: template.preferredForwardBufferDuration
-            )
-        }
+        activeItem = AVPlayerItem(asset: asset)
     }
 
     func waitUntilReady() async throws {
         let timeout = ContinuousClock.now.advanced(by: .seconds(20))
-        while template.status == .unknown {
+        while activeItem.status == .unknown {
             guard ContinuousClock.now < timeout else { throw AudioResource.Failure.unavailable }
             try await Task.sleep(for: .milliseconds(50))
         }
-        guard template.status == .readyToPlay else { throw AudioResource.Failure.unavailable }
+        guard activeItem.status == .readyToPlay else { throw AudioResource.Failure.unavailable }
     }
 
     func prime() async throws {
@@ -717,53 +752,100 @@ private final class PreparedAudio {
             guard ContinuousClock.now < deadline else { throw AudioResource.Failure.unavailable }
             try await Task.sleep(for: .milliseconds(50))
         }
-        guard player.status == .readyToPlay, await player.preroll(atRate: 1) else {
-            throw AudioResource.Failure.unavailable
+        do {
+            let timeout = cancelIfUnresponsive()
+            defer { timeout.cancel() }
+            guard player.status == .readyToPlay, await player.preroll(atRate: 1) else {
+                throw AudioResource.Failure.unavailable
+            }
+        }
+        // A successful preroll can represent just the first packet. Allow a
+        // slow connection to get ahead before starting the media clock.
+        try await waitForBuffer(at: player.currentTime().seconds, afterStall: false)
+    }
+
+    func waitForBuffer(at position: Double, afterStall: Bool) async throws {
+        let started = ContinuousClock.now
+        while true {
+            let waited = started.duration(to: .now)
+            guard let item = player.currentItem, item.status != .failed, player.status != .failed,
+                  waited < .seconds(40) else {
+                throw AudioResource.Failure.unavailable
+            }
+            // Some formats expose no time ranges at preroll. After a stall,
+            // require real audio even if the buffer-full flag is stale.
+            if let end = bufferedEnd(at: position) {
+                if end >= duration - 0.05 || end - position >= (afterStall ? 8 : 4) { return }
+                if waited >= .seconds(2), item.isPlaybackBufferFull, end - position >= 2 { return }
+            } else if !afterStall {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(150))
         }
     }
 
     func seek(to time: Double) async -> Bool {
-        await player.seek(to: CMTime(seconds: time, preferredTimescale: 48_000), toleranceBefore: .zero, toleranceAfter: .zero)
+        let timeout = cancelIfUnresponsive()
+        defer { timeout.cancel() }
+        return await player.seek(to: CMTime(seconds: time, preferredTimescale: 48_000), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    // Cancelling a Swift task alone does not finish a pending AVPlayer operation.
+    private func cancelIfUnresponsive() -> Task<Void, Never> {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(40))
+            guard !Task.isCancelled else { return }
+            self?.player.currentItem?.cancelPendingSeeks()
+            self?.player.cancelPendingPrerolls()
+        }
+    }
+
+    func bufferedEnd(at position: Double) -> Double? {
+        guard let item = player.currentItem else { return nil }
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            if range.start.seconds <= position + 0.001, range.end.seconds >= position {
+                return range.end.seconds
+            }
+        }
+        return nil
     }
 
     func hasBufferedAudio(at position: Double, ahead: Double = 0.04) -> Bool {
-        guard let item = player.currentItem else { return false }
-        return item.loadedTimeRanges.contains { value in
-            let range = value.timeRangeValue
-            return range.start.seconds <= position && range.end.seconds >= min(duration, position + ahead)
-        }
+        guard let end = bufferedEnd(at: position) else { return false }
+        return end >= min(duration - 0.05, position + ahead)
     }
 
     func start(atPreparedPosition position: Double) {
         // The destination has already been decoded near this point. Set its
         // media clock directly so no second asynchronous seek can delay handoff.
-        player.automaticallyWaitsToMinimizeStalling = false
         player.setRate(1, time: CMTime(seconds: position, preferredTimescale: 48_000), atHostTime: .invalid)
-        player.automaticallyWaitsToMinimizeStalling = true
     }
 
     func setRepeat(_ enabled: Bool) {
-        if enabled, looper == nil {
-            let loopTemplate = AVPlayerItem(asset: resource.asset)
-            loopTemplate.audioMix = template.audioMix
-            // Setting a forward duration on the looper's replicas can block
-            // startup. The resource loader already limits how far we read ahead.
-            looper = AVPlayerLooper(
-                player: player, templateItem: loopTemplate, timeRange: .invalid,
-                existingItemsOrdering: .loopingItemsFollowExistingItems
-            )
-        } else if !enabled, let looper {
-            looper.disableLooping()
-            let activeItem = player.currentItem
-            for item in player.items() where item !== activeItem { player.remove(item) }
-            self.looper = nil
-            player.actionAtItemEnd = .pause
+        player.actionAtItemEnd = enabled ? .advance : .pause
+        if enabled {
+            queueNextPass()
+        } else {
+            for item in player.items().dropFirst() { player.remove(item) }
         }
+    }
+
+    // Keep one successor. Reusing the same AVURLAsset can evict the playing
+    // tail as the queue reads the opening samples. Share authorization and
+    // revision checks, but give each pass its own AVFoundation buffer.
+    private func queueNextPass() {
+        guard isLooping, player.items().count == 1, let active = player.currentItem else { return }
+        let next = AVPlayerItem(asset: resource.makeAsset())
+        next.audioMix = active.audioMix
+        next.preferredForwardBufferDuration = active.preferredForwardBufferDuration
+        player.insert(next, after: active)
     }
 
     func observe(
         tick: @escaping @MainActor (Double) -> Void,
         transportChanged: @escaping @MainActor @Sendable () -> Void,
+        stalled: @escaping @MainActor @Sendable () -> Void,
         finished: @escaping @MainActor () -> Void,
         failed: @escaping @MainActor @Sendable () -> Void
     ) {
@@ -774,42 +856,32 @@ private final class PreparedAudio {
             Task { @MainActor in
                 guard let self, self.statusObservation != nil else { return }
                 transportChanged()
-                self.updateStallTimeout(failed: failed)
             }
         }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { value in
             MainActor.assumeIsolated { tick(value.seconds) }
         }
         let center = NotificationCenter.default
-        for name in [AVPlayerItem.didPlayToEndTimeNotification, AVPlayerItem.failedToPlayToEndTimeNotification] {
+        for name in [AVPlayerItem.didPlayToEndTimeNotification, AVPlayerItem.failedToPlayToEndTimeNotification,
+                     AVPlayerItem.playbackStalledNotification] {
             notifications.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 let reported = notification.object as? AVPlayerItem
                 MainActor.assumeIsolated {
-                    guard let self, (reported?.asset as? AVURLAsset)?.url == self.resource.asset.url else { return }
+                    guard let self, (reported?.asset as? AVURLAsset)?.resourceLoader.delegate === self.resource else { return }
                     if name == AVPlayerItem.didPlayToEndTimeNotification {
                         if self.isLooping || (reported?.currentTime().seconds ?? 0) >= self.duration - 0.05 { finished() }
                     } else if reported === self.player.currentItem {
-                        failed()
+                        if name == AVPlayerItem.playbackStalledNotification { stalled() } else { failed() }
                     }
                 }
             })
         }
     }
 
-    // A failed range can leave AVPlayer waiting without a failure notification.
-    // Route a sustained stall through the same recoverable error as a failed item.
-    private func updateStallTimeout(failed: @escaping @MainActor @Sendable () -> Void) {
-        stallTimeout?.cancel()
-        guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
-        stallTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(20))
-            guard !Task.isCancelled, self?.player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
-            failed()
-        }
-    }
-
     private func observeCurrentItem(failed: @escaping @MainActor @Sendable () -> Void) {
         guard itemObservation != nil else { return }
+        if let item = player.currentItem { activeItem = item }
+        queueNextPass()
         itemStatusObservation = player.currentItem?.observe(\.status, options: [.initial, .new]) { @Sendable [weak self] reported, _ in
             Task { @MainActor in
                 guard self?.player.currentItem === reported, reported.status == .failed else { return }
@@ -822,8 +894,6 @@ private final class PreparedAudio {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         statusObservation = nil
-        stallTimeout?.cancel()
-        stallTimeout = nil
         itemObservation = nil
         itemStatusObservation = nil
         for token in notifications { NotificationCenter.default.removeObserver(token) }
@@ -836,6 +906,7 @@ private final class PreparedAudio {
     func close() {
         freezeForReuse()
         player.currentItem?.cancelPendingSeeks()
+        activeItem.asset.cancelLoading()
         player.removeAllItems()
         resource.close()
     }
@@ -847,13 +918,12 @@ extension WavecasePlayback {
         let center = MPRemoteCommandCenter.shared()
         register(center.playCommand) { $0.resume() }
         register(center.pauseCommand) { $0.pause() }
+        register(center.stopCommand) { $0.stop() }
         register(center.togglePlayPauseCommand) { $0.togglePlayback() }
         register(center.previousTrackCommand) { $0.previous() }
         register(center.nextTrackCommand) { $0.next() }
-        center.skipForwardCommand.preferredIntervals = [15]
-        center.skipBackwardCommand.preferredIntervals = [15]
-        register(center.skipForwardCommand) { $0.step(by: 15) }
-        register(center.skipBackwardCommand) { $0.step(by: -15) }
+        registerSkip(center.skipForwardCommand, direction: 1)
+        registerSkip(center.skipBackwardCommand, direction: -1)
         register(center.changePlaybackPositionCommand, event: { event in
             guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
                   seconds.isFinite else { return nil }
@@ -865,12 +935,31 @@ extension WavecasePlayback {
             let repeatOne = mode == .one
             return { $0.repeatOne = repeatOne }
         })
-        observeAudioSession()
+        // Target registration alone doesn't disable unsupported system commands.
+        center.changeShuffleModeCommand.isEnabled = false
+        center.changePlaybackRateCommand.isEnabled = false
+        center.seekForwardCommand.isEnabled = false
+        center.seekBackwardCommand.isEnabled = false
+        center.enableLanguageOptionCommand.isEnabled = false
+        center.disableLanguageOptionCommand.isEnabled = false
+        center.ratingCommand.isEnabled = false
+        center.likeCommand.isEnabled = false
+        center.dislikeCommand.isEnabled = false
+        center.bookmarkCommand.isEnabled = false
         updateAvailableCommands()
     }
 
     private typealias PlayCommand = @MainActor @Sendable (WavecasePlayback) -> Void
     private typealias RemoteEvent = @Sendable (MPRemoteCommandEvent) -> PlayCommand?
+
+    private func registerSkip(_ command: MPSkipIntervalCommand, direction: Double) {
+        command.preferredIntervals = [15]
+        register(command, event: { event in
+            guard let interval = (event as? MPSkipIntervalCommandEvent)?.interval,
+                  interval.isFinite, interval > 0 else { return nil }
+            return { $0.step(by: direction * interval) }
+        })
+    }
 
     private func register(_ command: MPRemoteCommand, perform: @escaping PlayCommand) {
         register(command, event: { _ in perform })
@@ -887,7 +976,8 @@ extension WavecasePlayback {
         player: WavecasePlayback, event: @escaping RemoteEvent
     ) -> @Sendable (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus {
         { [weak player] input in
-            guard let player, let perform = event(input) else { return .commandFailed }
+            guard let player, input.command.isEnabled else { return .noActionableNowPlayingItem }
+            guard let perform = event(input) else { return .commandFailed }
             Task { @MainActor in
                 guard player.item != nil else { return }
                 perform(player)
@@ -901,6 +991,7 @@ extension WavecasePlayback {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true
         center.pauseCommand.isEnabled = true
+        center.stopCommand.isEnabled = true
         center.togglePlayPauseCommand.isEnabled = true
         center.changePlaybackPositionCommand.isEnabled = duration > 0
         center.skipForwardCommand.isEnabled = duration > 0
@@ -956,39 +1047,59 @@ extension WavecasePlayback {
         { _ in image }
     }
 
-    private func activateAudioSession() -> Bool {
-        if audioSessionActive { return true }
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
+    private func activateAudioSession(for source: WavecaseAudioItem) async {
+        let activated = await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                do {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+                    try session.setActive(true)
+                    continuation.resume(returning: true)
+                } catch {
+                    continuation.resume(returning: false)
+                }
+            }
+        }
+        if activated {
             audioSessionActive = true
-            return true
-        } catch {
+            if !isPlaying { deactivateAudioSession() }
+        } else if !Task.isCancelled && isPlaying {
             isPlaying = false
-            self.error = "The playback audio session could not be started."
-            return false
+            error = "The playback audio session could not be started. Try again."
+            errorItem = source
         }
     }
 
+    private func deactivateAudioSession() {
+        guard audioSessionActive else { return }
+        audioSessionActive = false
+        sessionQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    private func releaseSessionIfIdleInBackground() {
+        if !isPlaying && UIApplication.shared.applicationState == .background { deactivateAudioSession() }
+    }
+
+    private func interrupted(reason: AVAudioSession.InterruptionReason?) {
+        audioSessionActive = false
+        resumeAfterInterruption = isPlaying && reason != .routeDisconnected
+        pause(record: true)
+    }
+
+    private func interruptionEnded(shouldResume: Bool) {
+        let resumeRequested = resumeAfterInterruption
+        resumeAfterInterruption = false
+        if resumeRequested && shouldResume { resume() }
+    }
+
     private func observeAudioSession() {
+        guard interruptions.isEmpty else { return }
         let center = NotificationCenter.default
         let session = AVAudioSession.sharedInstance()
-        interruptions.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] notification in
-            let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-            let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if type == AVAudioSession.InterruptionType.began.rawValue {
-                    self.resumeAfterInterruption = self.isPlaying
-                    self.audioSessionActive = false
-                    self.pause(record: true)
-                } else if type == AVAudioSession.InterruptionType.ended.rawValue {
-                    let shouldResume = AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
-                    if self.resumeAfterInterruption && shouldResume { self.resume() }
-                    self.resumeAfterInterruption = false
-                }
-            }
+        interruptions.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.releaseSessionIfIdleInBackground() }
         })
         interruptions.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] notification in
             let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
@@ -998,9 +1109,41 @@ extension WavecasePlayback {
         })
         interruptions.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.audioSessionActive = false
-                self?.stopPlayback()
-                self?.error = "The device reset audio playback. Choose a track to continue."
+                guard let self else { return }
+                let source = self.item ?? self.loadingItem
+                self.audioSessionActive = false
+                self.stopPlayback()
+                self.error = "The device reset audio playback. Choose a track to continue."
+                self.errorItem = source
+            }
+        })
+
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) {
+            interruptions.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: session, queue: .main) { [weak self] notification in
+                guard let context = notification.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext,
+                      context.source == .system else { return }
+                MainActor.assumeIsolated { self?.interrupted(reason: context.interruptionContext?.reason) }
+            })
+            interruptions.append(center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification, object: session, queue: .main) { [weak self] notification in
+                guard let context = notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext else { return }
+                MainActor.assumeIsolated { self?.interruptionEnded(shouldResume: context.recommendation == .shouldResume) }
+            })
+            return
+        }
+        #endif
+
+        interruptions.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] notification in
+            let info = notification.userInfo
+            let type = info?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let reason = (info?[AVAudioSessionInterruptionReasonKey] as? UInt).flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
+            let options = AVAudioSession.InterruptionOptions(rawValue: info?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated {
+                if type == AVAudioSession.InterruptionType.began.rawValue {
+                    self?.interrupted(reason: reason)
+                } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+                    self?.interruptionEnded(shouldResume: options.contains(.shouldResume))
+                }
             }
         })
     }
