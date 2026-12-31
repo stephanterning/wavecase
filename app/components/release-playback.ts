@@ -219,7 +219,6 @@ export class ReleasePlayback {
       // Keep the beginning already held by the current transport for Replay.
       this.counted = false;
     }
-    if (media.error) media.load();
     const attempt = ++this.attempt;
     this.update({ status: "loading", error: "" });
     try {
@@ -284,7 +283,7 @@ export class ReleasePlayback {
     error = "Audio is unavailable. Try again or choose another track.",
   ) => {
     ++this.attempt;
-    this.update({ status: "error", error });
+    this.update({ status: "error", error, seeking: false });
     this.media?.pause();
   };
 

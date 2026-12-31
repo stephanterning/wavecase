@@ -73,6 +73,7 @@ export function Player({
     source,
     loading,
     starting,
+    buffering,
     error: loadError,
   } = useSyncExternalStore(
     playback.subscribe,
@@ -213,21 +214,17 @@ export function Player({
     seeked();
     if (media.paused) pause();
     else play();
-    const fail = () =>
-      setError(
-        "Audio could not be loaded. Please reload the page or try another version.",
-      );
     media.addEventListener("timeupdate", remember);
     media.addEventListener("play", play);
     media.addEventListener("pause", pause);
-    media.addEventListener("error", fail);
+    media.addEventListener("error", seeked);
     media.addEventListener("wavecase-user-seek", seek);
     media.addEventListener("wavecase-user-seeked", seeked);
     return () => {
       media.removeEventListener("timeupdate", remember);
       media.removeEventListener("play", play);
       media.removeEventListener("pause", pause);
-      media.removeEventListener("error", fail);
+      media.removeEventListener("error", seeked);
       media.removeEventListener("wavecase-user-seek", seek);
       media.removeEventListener("wavecase-user-seeked", seeked);
       stopGestures();
@@ -277,11 +274,19 @@ export function Player({
       {media && !(media instanceof BufferedAudio) && (
         <p>This browser uses native audio playback.</p>
       )}
+      {buffering && !seeking && <p role="status">Buffering…</p>}
       {seeking && <p role="status">Seeking…</p>}
       {loadError && (
         <p role="alert">
           {loadError}{" "}
-          <button type="button" onClick={() => void select()}>
+          <button
+            type="button"
+            onClick={() => {
+              if (media && source?.key === versionId + revision)
+                void startPlayback().catch(() => {});
+              else void select();
+            }}
+          >
             Retry
           </button>
         </p>
@@ -316,7 +321,7 @@ export function Player({
           onClick={() => setRepeatPreference(!repeat)}
         />
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && !loadError && <p role="alert">{error}</p>}
     </>
   );
 }

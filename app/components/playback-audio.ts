@@ -24,6 +24,7 @@ const sources = new WeakMap<
     gain: GainNode;
     envelope: GainNode;
     connected: boolean;
+    stopOnInterruption: () => void;
   }
 >();
 const attempts = new WeakMap<HTMLAudioElement, object>();
@@ -55,6 +56,13 @@ export async function playNormalized(
     media.setAudible(!silent);
     return media.play();
   }
+  // BufferedAudio handles recovery in play(). Preserve the native fallback's
+  // position too, before load() clears the failed source's media clock.
+  if (media.error) {
+    const position = media.currentTime;
+    media.load();
+    if (position > 0) media.currentTime = position;
+  }
   const attempt = {};
   attempts.set(media, attempt);
   context = playbackContext();
@@ -65,6 +73,10 @@ export async function playNormalized(
       gain: context.createGain(),
       envelope: context.createGain(),
       connected: false,
+      // A native media element can advance silently while Web Audio is suspended.
+      stopOnInterruption: () => {
+        if (context?.state !== "running" && !media.paused) media.pause();
+      },
     };
     sources.set(media, graph);
   }
@@ -75,6 +87,7 @@ export async function playNormalized(
     graph.source.connect(graph.gain);
     graph.gain.connect(graph.envelope);
     graph.envelope.connect(playbackDestination(context));
+    context.addEventListener("statechange", graph.stopOnInterruption);
     graph.connected = true;
   }
   try {
@@ -99,6 +112,7 @@ export function disconnectPlaybackAudio(media: PlaybackMedia) {
   attempts.delete(media);
   const graph = sources.get(media);
   if (!graph) return;
+  context?.removeEventListener("statechange", graph.stopOnInterruption);
   graph.source.disconnect();
   graph.gain.disconnect();
   graph.envelope.disconnect();

@@ -55,7 +55,7 @@ function WorkspacePlayer({
   playback: DemoPlayback;
   trackId: string;
 }) {
-  const { source, media, playing, starting, loading, error } =
+  const { source, media, playing, starting, loading, buffering, error } =
     useSyncExternalStore(
       playback.subscribe,
       playback.getSnapshot,
@@ -137,6 +137,7 @@ function WorkspacePlayer({
         )
       }
     >
+      {buffering && <span role="status">Buffering…</span>}
       {loading && <span role="status">Loading audio…</span>}
       {error && (
         <p role="alert">

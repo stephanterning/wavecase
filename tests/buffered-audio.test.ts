@@ -160,3 +160,41 @@ test("repeat waits for audible beginning before counting a new play", () => {
   assert.equal(renderer.loops, 1);
   assert.equal(renderer.frame, 128);
 });
+
+test("an underrun holds the sample through partial refills until six seconds are contiguous", () => {
+  const renderer = new StreamRenderer();
+  renderer.frames = streamChunkFrames * 6;
+  renderer.channels = 1;
+  renderer.seek(streamChunkFrames, true, 1, false);
+  output(renderer, 128);
+  assert.ok(renderer.waiting);
+  const bytes = new Float32Array(streamChunkFrames).fill(0.25);
+  renderer.chunks.set(1, bytes);
+  renderer.chunks.set(3, bytes);
+  const [silence] = output(renderer, 128);
+  assert.ok(silence.every((value) => value === 0));
+  assert.equal(renderer.frame, streamChunkFrames);
+  renderer.chunks.set(2, bytes);
+  const [resumed] = output(renderer, 128);
+  assert.ok(resumed.every((value) => value === 0.25));
+  assert.equal(renderer.frame, streamChunkFrames + 128);
+  assert.equal(renderer.waiting, false);
+});
+
+test("an underrun at repeat waits for a contiguous opening even with a partial last part", () => {
+  const renderer = new StreamRenderer();
+  renderer.frames = streamChunkFrames * 4 + 137;
+  renderer.loop = true;
+  renderer.chunks.set(4, tone(4, 137));
+  renderer.seek(renderer.frames - 10, true, 1, false);
+  output(renderer, 128);
+  renderer.chunks.set(0, tone(0));
+  renderer.chunks.set(1, tone(1));
+  output(renderer, 128);
+  assert.equal(renderer.frame, renderer.frames);
+  assert.equal(renderer.loops, 0);
+  renderer.chunks.set(2, tone(2));
+  output(renderer, 128);
+  assert.equal(renderer.frame, 128);
+  assert.equal(renderer.loops, 1);
+});

@@ -69,11 +69,12 @@ test("playback applies gain before playing, reuses sources, and resumes the cont
   let resumes = 0;
   let rejectResume = false;
   const instances: Context[] = [];
-  class Context {
+  class Context extends EventTarget {
     state = "suspended";
     currentTime = 0;
     destination = new Node();
     constructor() {
+      super();
       contexts++;
       instances.push(this);
     }
@@ -120,6 +121,13 @@ test("playback applies gain before playing, reuses sources, and resumes the cont
   let playing = false;
   let rejectPlay = false;
   const media = {
+    currentTime: 0,
+    get paused() {
+      return !playing;
+    },
+    load() {
+      media.currentTime = 0;
+    },
     async play() {
       assert.ok(gains.length > 0, "gain is set before playback starts");
       assert.equal(sources[0].connections.length, 1);
@@ -187,7 +195,12 @@ test("playback applies gain before playing, reuses sources, and resumes the cont
   disconnectPlaybackAudio(seekAudio);
   t.mock.timers.reset();
   instances[0].state = "suspended";
+  instances[0].dispatchEvent(new Event("statechange"));
+  assert.equal(playing, false, "native fallback cannot advance silently");
+  Object.assign(media, { currentTime: 42, error: new Error("Offline") });
   await playNormalized(media, 0);
+  assert.equal(media.currentTime, 42);
+  Object.assign(media, { error: null });
   assert.equal(resumes, 2);
   rejectPlay = true;
   await assert.rejects(playNormalized(media, 0), /Playback denied/);

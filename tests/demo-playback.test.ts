@@ -193,3 +193,25 @@ test("a rejected old play cannot cancel a later resume or version change", async
   assert.equal(playback.getSnapshot().error, "");
   playback.dispose();
 });
+
+test("pause and resume during a version change starts the candidate only when still requested", async () => {
+  const { playback, media, state } = setup();
+  const first = playback.select(source("first"));
+  media[0].ready();
+  await first;
+  await playback.play();
+  const next = playback.select(source("next"));
+  playback.pause();
+  await playback.play();
+  media[0].currentTime = 12;
+  media[1].ready();
+  await next;
+  assert.equal(state().source?.key, "next");
+  assert.equal(media[1].currentTime, 12);
+  assert.equal(media[1].paused, false);
+  media[1].dispatchEvent(new Event("waiting"));
+  assert.equal(state().buffering, true);
+  media[1].dispatchEvent(new Event("playing"));
+  assert.equal(state().buffering, false);
+  playback.dispose();
+});
