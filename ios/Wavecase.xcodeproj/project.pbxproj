@@ -1,0 +1,86 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 77;
+	objects = {
+		AC1100000000000000000001 = {
+			isa = PBXProject;
+			attributes = { LastUpgradeCheck = 2720; TargetAttributes = { AC1100000000000000000101 = { TestTargetID = AC1100000000000000000006; }; }; };
+			buildConfigurationList = AC1100000000000000000010;
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = AC1100000000000000000002;
+			productRefGroup = AC1100000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (AC1100000000000000000006, AC1100000000000000000101);
+		};
+		AC1100000000000000000002 = {
+			isa = PBXGroup;
+			children = (AC1100000000000000000004, AC1100000000000000000102, AC1100000000000000000016, AC1100000000000000000003);
+			sourceTree = "<group>";
+		};
+		AC1100000000000000000003 = {
+			isa = PBXGroup;
+			children = (AC1100000000000000000005, AC1100000000000000000103);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AC1100000000000000000004 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Wavecase;
+			sourceTree = "<group>";
+		};
+		AC1100000000000000000005 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			path = Wavecase.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		AC1100000000000000000006 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC1100000000000000000011;
+			buildPhases = (AC1100000000000000000007, AC1100000000000000000008, AC1100000000000000000009);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (AC1100000000000000000004);
+			name = Wavecase;
+			productName = Wavecase;
+			productReference = AC1100000000000000000005;
+			productType = "com.apple.product-type.application";
+		};
+		AC1100000000000000000007 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC1100000000000000000008 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC1100000000000000000009 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC1100000000000000000010 = { isa = XCConfigurationList; buildConfigurations = (AC1100000000000000000012, AC1100000000000000000013); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AC1100000000000000000011 = { isa = XCConfigurationList; buildConfigurations = (AC1100000000000000000014, AC1100000000000000000015); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AC1100000000000000000012 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)"; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; ENABLE_TESTABILITY = YES; }; };
+		AC1100000000000000000013 = { isa = XCBuildConfiguration; name = Release; buildSettings = { SWIFT_COMPILATION_MODE = wholemodule; }; };
+		AC1100000000000000000014 = { isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = AC1100000000000000000016; buildSettings = { "INFOPLIST_FILE" = Debug-Info.plist; }; };
+		AC1100000000000000000015 = { isa = XCBuildConfiguration; name = Release; baseConfigurationReference = AC1100000000000000000016; buildSettings = {}; };
+		AC1100000000000000000016 = { isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+		AC1100000000000000000101 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC1100000000000000000107;
+			buildPhases = (AC1100000000000000000104, AC1100000000000000000105, AC1100000000000000000106);
+			buildRules = ();
+			dependencies = (AC1100000000000000000110);
+			fileSystemSynchronizedGroups = (AC1100000000000000000102);
+			name = WavecaseUITests;
+			productName = WavecaseUITests;
+			productReference = AC1100000000000000000103;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		AC1100000000000000000102 = { isa = PBXFileSystemSynchronizedRootGroup; path = WavecaseUITests; sourceTree = "<group>"; };
+		AC1100000000000000000103 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = WavecaseUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC1100000000000000000104 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC1100000000000000000105 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC1100000000000000000106 = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		AC1100000000000000000107 = { isa = XCConfigurationList; buildConfigurations = (AC1100000000000000000108, AC1100000000000000000109); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+		AC1100000000000000000108 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = dev.wavecase.ios.uitests; PRODUCT_NAME = WavecaseUITests; SDKROOT = iphoneos; SWIFT_VERSION = 6.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = Wavecase; }; };
+		AC1100000000000000000109 = { isa = XCBuildConfiguration; name = Release; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 26.0; PRODUCT_BUNDLE_IDENTIFIER = dev.wavecase.ios.uitests; PRODUCT_NAME = WavecaseUITests; SDKROOT = iphoneos; SWIFT_VERSION = 6.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_TARGET_NAME = Wavecase; }; };
+		AC1100000000000000000110 = { isa = PBXTargetDependency; target = AC1100000000000000000006; targetProxy = AC1100000000000000000111; };
+		AC1100000000000000000111 = { isa = PBXContainerItemProxy; containerPortal = AC1100000000000000000001; proxyType = 1; remoteGlobalIDString = AC1100000000000000000006; remoteInfo = Wavecase; };
+	};
+	rootObject = AC1100000000000000000001;
+}
