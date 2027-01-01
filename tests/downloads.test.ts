@@ -29,6 +29,7 @@ import {
 import { action as comment } from "../app/routes/feedback";
 import { action as telemetry } from "../app/routes/events";
 import { processAudio } from "../app/server/audio";
+import { streamDownloadZip } from "../app/server/download";
 import { inflateRawSync } from "node:zlib";
 import { action as download, loader as media } from "../app/routes/media";
 import { hash, origin } from "../app/server/security";
@@ -64,6 +65,30 @@ function unzip(buffer: ArrayBuffer) {
   }
   return files;
 }
+
+test("ZIP packages with a large central directory still stream to completion", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "wavecase-zip-directory-"));
+  try {
+    const path = join(directory, "track.wav");
+    await writeFile(path, "audio bytes");
+    const files = Array.from({ length: 400 }, (_, index) => ({
+      path,
+      name: `Album/${index} - ${"track name ".repeat(12)}.wav`,
+    }));
+    const response = await streamDownloadZip(
+      "Album",
+      files,
+      "info.txt",
+      "Details",
+    );
+    assert.equal(response.headers.get("Content-Length"), null);
+    const entries = unzip(await response.arrayBuffer());
+    assert.equal(entries.size, files.length + 1);
+    assert.equal(entries.get("Album/info.txt")?.toString(), "Details");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test(
   "download formats enforce permissions, cache one MP3 and remove it with audio",
@@ -209,7 +234,12 @@ test(
         wav.headers.get("Content-Disposition")!,
         /%C3%85sa%20-%20Downloads%20-%20v1.zip/,
       );
-      const wavFiles = unzip(await wav.arrayBuffer());
+      const wavBytes = await wav.arrayBuffer();
+      assert.equal(
+        wav.headers.get("Content-Length"),
+        String(wavBytes.byteLength),
+      );
+      const wavFiles = unzip(wavBytes);
       assert.deepEqual(
         [...wavFiles.keys()],
         [

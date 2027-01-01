@@ -5,16 +5,18 @@ import {
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { extname, join } from "node:path";
-import { Readable } from "node:stream";
 import { and, desc, eq } from "drizzle-orm";
-import { ZipFile } from "yazl";
 import { z } from "zod";
 import { emailSchema } from "../domain/releases";
 import { versionAccess } from "./access";
 import { dataDir } from "./config";
 import { db } from "./db";
-import { demoAudioDownload, demoWavAvailable } from "./download";
-import { downloadName, zipDisposition } from "./release-filenames";
+import {
+  demoAudioDownload,
+  demoWavAvailable,
+  streamDownloadZip,
+} from "./download";
+import { downloadName } from "./release-filenames";
 import { events } from "./schema";
 import { linkedArtist } from "./track-artist";
 import { visitorContext } from "./visitor";
@@ -138,19 +140,5 @@ export async function downloadDemo(
       },
     });
   }
-  const zip = new ZipFile();
-  const output = zip.outputStream as Readable;
-  zip.on("error", (error) => output.destroy(error));
-  for (const file of files)
-    zip.addFile(file.path, file.name, { compress: false });
-  zip.addBuffer(Buffer.from(info), `${folder}/demo-info.txt`);
-  zip.end();
-  return new Response(Readable.toWeb(output) as ReadableStream, {
-    headers: {
-      "Content-Type": "application/zip",
-      "Content-Disposition": zipDisposition(folder),
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
+  return streamDownloadZip(folder, files, "demo-info.txt", info);
 }

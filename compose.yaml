@@ -37,6 +37,7 @@ services:
       MAX_DURATION_SECONDS: ${MAX_DURATION_SECONDS:-7200}
       TRUST_PROXY: ${TRUST_PROXY:-}
       GEOIP_DATABASE: ${GEOIP_DATABASE:-}
+      APPLE_APP_ID: ${APPLE_APP_ID:-}
     volumes: [./data/audio:/data/audio]
     depends_on:
       db: { condition: service_healthy }

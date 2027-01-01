@@ -13,6 +13,7 @@ import { db } from "../server/db";
 import { passkeys, users } from "../server/schema";
 import { requireUser, sameOrigin } from "../server/security";
 import { accountDetails } from "../server/auth";
+import { limitedBody } from "../server/request";
 import { ConfirmButton } from "../components/confirm-dialog";
 export async function loader({ request }: LoaderFunctionArgs) {
   const user = await requireUser(request);
@@ -32,8 +33,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
 export async function action({ request }: ActionFunctionArgs) {
   sameOrigin(request);
   const user = await requireUser(request);
-  const form = await request.formData();
-  if (form.get("intent") === "details") {
+  const form = await (await limitedBody(request, 8192)).formData();
+  const intent = form.get("intent");
+  if (intent === "details") {
     const details = accountDetails.safeParse({
       name: form.get("name"),
       email: form.get("email"),
@@ -55,6 +57,13 @@ export async function action({ request }: ActionFunctionArgs) {
     }
     return { saved: true, error: undefined };
   }
+  const keyId = form.get("id");
+  if (
+    (intent !== null && intent !== "remove-passkey") ||
+    typeof keyId !== "string" ||
+    !keyId
+  )
+    throw new Response("Choose an account action.", { status: 400 });
   await db.transaction(async (tx) => {
     await tx.execute(sql`select id from users where id=${user.id} for update`);
     const keys = await tx.query.passkeys.findMany({
@@ -66,12 +75,7 @@ export async function action({ request }: ActionFunctionArgs) {
       });
     await tx
       .delete(passkeys)
-      .where(
-        and(
-          eq(passkeys.id, String(form.get("id"))),
-          eq(passkeys.userId, user.id),
-        ),
-      );
+      .where(and(eq(passkeys.id, keyId), eq(passkeys.userId, user.id)));
   });
   return { saved: false, error: undefined };
 }

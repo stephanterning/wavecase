@@ -37,6 +37,8 @@ npm run build
 
 `npm test` uses Node's test runner through `tsx`, including real FFmpeg fixtures. Database cases run only when `DATABASE_URL` ends **exactly** in `/wavecase_test`; otherwise they are skipped, except when `CI` is set, where the run fails instead. Use a disposable database: tests change setup state, create accounts, and exercise migrations. Never point them at an installation's database or run concurrent suites against the same test database. Temporary test media is cleaned up by the tests.
 
+CI also exercises the compiled server routes for native API discovery and unauthenticated access to the v1 account endpoint. Build the application before running the suite with `CI=true`. Before deploying, compare the running image revision with the candidate and check for server capabilities missing from the candidate. Verify `/health`, `/api/native` (Wavecase API v1), and `/api/native/v1/me` (HTTP 401 without credentials) after deployment.
+
 For local integration tests against the database above:
 
 ```sh

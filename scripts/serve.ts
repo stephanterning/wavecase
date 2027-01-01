@@ -17,7 +17,7 @@ app.use((request, response, next) => {
   next();
 });
 app.use(
-  "/auth",
+  ["/auth", "/api/native/v1/auth", "/native-auth"],
   rateLimit({
     windowMs: 60000,
     limit: 30,
@@ -26,7 +26,15 @@ app.use(
   }),
 );
 app.use(
-  ["/feedback", "/events", "/visits", "/release-assets", "/media", "/s"],
+  [
+    "/feedback",
+    "/events",
+    "/visits",
+    "/release-assets",
+    "/media",
+    "/s",
+    "/api/native/v1",
+  ],
   rateLimit({
     windowMs: 60000,
     limit: 300,

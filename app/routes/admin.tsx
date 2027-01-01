@@ -33,6 +33,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
         id: users.id,
         name: users.name,
         email: users.email,
+        admin: users.admin,
         disabled: users.disabled,
       })
       .from(users),
@@ -82,11 +83,14 @@ export async function action({ request }: ActionFunctionArgs) {
       throw new Response("You cannot disable your own account", {
         status: 400,
       });
+    const disabled = form.get("disabled");
+    if (disabled !== "true" && disabled !== "false")
+      throw new Response("Choose an account status", { status: 400 });
     await db
       .update(users)
-      .set({ disabled: form.get("disabled") === "true" })
+      .set({ disabled: disabled === "true" })
       .where(eq(users.id, id));
-  }
+  } else throw new Response("Choose an administrator action", { status: 400 });
   return { invitation: null };
 }
 export default function Admin() {

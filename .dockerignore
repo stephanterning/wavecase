@@ -3,6 +3,7 @@ node_modules
 build
 .react-router
 data
+ios
 .env
 .env.*
 !.env.example

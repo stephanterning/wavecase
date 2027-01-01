@@ -1,4 +1,5 @@
 import { ArtworkBackdrop } from "../components/artwork-backdrop";
+import { OpenInApp } from "../components/open-in-app";
 import { DemoIdentity } from "../components/demo-editors";
 import { ShareLinks } from "../components/share-links";
 import { OwnerTrackActions } from "../components/owner-track-actions";
@@ -209,6 +210,7 @@ function TrackContents() {
   return (
     <>
       <ArtworkBackdrop src={artwork} />
+      {data.shareUrl && !data.preview && <OpenInApp url={data.shareUrl} />}
       {data.owner && data.share && (
         <p>
           <a href={`/tracks/${data.track.id}`}>Back to editing</a>

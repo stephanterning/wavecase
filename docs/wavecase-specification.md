@@ -237,6 +237,10 @@ Routes enforce ownership and current visibility/download policy, including direc
 
 Use exact dependency pins and commit lockfiles/migrations with changes. [Operations](operations.md) defines configuration, startup/migration sequencing, image publishing, recovery, and backup boundaries. Hardware, connectivity, domains/proxies, backup execution, and deployments remain operator responsibilities.
 
+## Native app compatibility
+
+The server supports the versioned native API alongside browser playback. Before signing in, clients discover the server through `GET /api/native`. Keep API v1 available across server updates, including its authentication, playback, download and sharing routes. Enforce access checks on every protected request. An incompatible contract requires an explicit migration plan.
+
 ## Visual direction and scope
 
 Use a black background, near-black surfaces, clear high-contrast typography/borders, restrained mint playback accents, and accessible controls. Demo pages prioritize track, compact version selector, waveform, then feedback; owner management and detailed analytics have their own sections/views. Use available width with modest padding; stack content on narrow screens. The historical [mockup](design/wavecase-design.html) records the initial concept, not exact current controls. Supplied visual references were Visona/Demmo for demos and Anjunachill/Amuse for releases; final device polish remains acceptance work.
