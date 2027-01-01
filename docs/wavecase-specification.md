@@ -211,6 +211,8 @@ Public pages and other owners—including administrators—cannot inspect privat
 
 ## Technical design and operations
 
+The server supports the versioned native API alongside browser playback. Before signing in, clients discover the server through `GET /api/native`. Keep API v1 available across server updates, including its authentication, playback, download and sharing routes. Enforce access checks on every protected request. An incompatible contract requires an explicit migration plan.
+
 | Responsibility | Implementation |
 | --- | --- |
 | UI and server routes | React 19, React Router framework mode, Vite, strict TypeScript, Node.js 24. |
@@ -236,10 +238,6 @@ Web and worker share persistent file storage. PostgreSQL holds accounts, metadat
 Routes enforce ownership and current visibility/download policy, including direct, partial, and conditional media requests. Protected storage is never static public content. Demo audio caches revalidate; release audio uses no-store. Replacing a file changes media cache identity without adding a visible revision/history. When the client learns of revocation, stop playback/discard affected caches; delivered bytes cannot be recalled. Same-origin mutation checks and production rate limits complement authorization. External navigation must not leak private URLs through referrers.
 
 Use exact dependency pins and commit lockfiles/migrations with changes. [Operations](operations.md) defines configuration, startup/migration sequencing, image publishing, recovery, and backup boundaries. Hardware, connectivity, domains/proxies, backup execution, and deployments remain operator responsibilities.
-
-## Native app compatibility
-
-The server supports the versioned native API alongside browser playback. Before signing in, clients discover the server through `GET /api/native`. Keep API v1 available across server updates, including its authentication, playback, download and sharing routes. Enforce access checks on every protected request. An incompatible contract requires an explicit migration plan.
 
 ## Visual direction and scope
 
