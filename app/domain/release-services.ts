@@ -28,7 +28,7 @@ const services = [
   { icon: "tiktok", domains: ["tiktok.com"] },
 ];
 
-export function getReleaseServiceIcon(url: string): string | undefined {
+export function getReleaseService(url: string): string | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -44,7 +44,7 @@ export function getReleaseServiceIcon(url: string): string | undefined {
         parsed.hostname === domain || parsed.hostname === `www.${domain}`,
     )
   ) {
-    return "/service-icons/amazon-music.png";
+    return "amazon-music";
   }
   const service = services.find(({ domains }) =>
     domains.some(
@@ -52,5 +52,10 @@ export function getReleaseServiceIcon(url: string): string | undefined {
         parsed.hostname === domain || parsed.hostname.endsWith(`.${domain}`),
     ),
   );
-  return service ? `/service-icons/${service.icon}.png` : undefined;
+  return service?.icon;
+}
+
+export function getReleaseServiceIcon(url: string): string | undefined {
+  const service = getReleaseService(url);
+  return service ? `/service-icons/${service}.png` : undefined;
 }

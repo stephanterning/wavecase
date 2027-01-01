@@ -211,6 +211,8 @@ Public pages and other owners—including administrators—cannot inspect privat
 
 ## Technical design and operations
 
+The server supports the versioned native API alongside browser playback. Before signing in, clients discover the server through `GET /api/native`. Keep API v1 available across server updates, including its authentication, playback, download and sharing routes. Enforce access checks on every protected request. An incompatible contract requires an explicit migration plan.
+
 | Responsibility | Implementation |
 | --- | --- |
 | UI and server routes | React 19, React Router framework mode, Vite, strict TypeScript, Node.js 24. |

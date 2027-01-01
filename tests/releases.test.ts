@@ -42,6 +42,7 @@ import { loader as releaseLoader } from "../app/routes/release-page";
 import { enabled } from "./database";
 process.env.DATABASE_URL ??= "postgres://localhost/wavecase_test";
 const { action: editAction } = await import("../app/routes/release-edit");
+const { nativeCatalog } = await import("../app/server/native-catalog");
 after(() => pool.end());
 const exec = promisify(execFile);
 test("release addresses, external URLs and package metadata", () => {
@@ -433,6 +434,69 @@ test(
       const audio = await assetLoader(args(ranged, "audio"));
       assert.equal(audio.status, 206);
       assert.equal((await audio.arrayBuffer()).byteLength, 10);
+      const nativePage = await nativeCatalog["public-release"].get({
+        ...args(request(), ""),
+        params: { artist: `artist-${artist}`, release: "pressure" },
+      });
+      const revision = nativePage.tracks.find(
+        ({ id }) => id === track,
+      )?.revision;
+      assert.equal(revision, hash(result.playback));
+      assert.equal(nativePage.release.cover, true);
+      assert.doesNotMatch(
+        JSON.stringify(nativePage),
+        /master\.wav|artwork\.png/,
+      );
+      const pinned = new Request(`${ranged.url}&source=${revision}`, {
+        headers: ranged.headers,
+      });
+      const pinnedAudio = await assetLoader(args(pinned, "audio"));
+      assert.equal(pinnedAudio.headers.get("etag"), `"${revision}"`);
+      assert.equal((await pinnedAudio.arrayBuffer()).byteLength, 10);
+      const changed = new Request(`${ranged.url}&source=${hash("old audio")}`, {
+        method: "HEAD",
+      });
+      await assert.rejects(assetLoader(args(changed, "audio")), denied(409));
+      const readPackage = async (selected = "") =>
+        (
+          await assetLoader(
+            args(
+              new Request(`${origin}?package=1&track=${selected}`),
+              "download-info",
+            ),
+          )
+        ).json();
+      const packageInfo = await readPackage();
+      assert.deepEqual(packageInfo.included, [
+        { id: track, position: 3, title: "Blå timmen" },
+      ]);
+      assert.equal(packageInfo.total, 2);
+      assert.match(packageInfo.revision, /^[a-f0-9]{64}$/);
+      assert.deepEqual((await readPackage(unavailable)).included, []);
+      assert.equal((await readPackage(unavailable)).revision, null);
+      await db
+        .update(releaseTracks)
+        .set({ original: "master.wav", playback: result.playback })
+        .where(eq(releaseTracks.id, unavailable));
+      try {
+        await assert.rejects(
+          assetAction(
+            args(
+              post({
+                email: "valid@example.test",
+                packageRevision: packageInfo.revision,
+              }),
+              "download",
+            ),
+          ),
+          denied(409),
+        );
+      } finally {
+        await db
+          .update(releaseTracks)
+          .set({ original: null, playback: null })
+          .where(eq(releaseTracks.id, unavailable));
+      }
       await assert.rejects(
         assetAction(args(post({ email: "invalid" }), "download")),
         denied(400),
@@ -464,6 +528,9 @@ test(
                 email: "not-verified@example.test",
                 track: selection,
                 format,
+                ...(format === "original"
+                  ? { packageRevision: (await readPackage(selection)).revision }
+                  : {}),
               }),
               "download",
             ),
@@ -479,6 +546,10 @@ test(
           );
           // Read ZIP central directory to verify exact stored WAV and text entries, without another runtime dependency.
           const zip = Buffer.from(await response.arrayBuffer());
+          assert.equal(
+            response.headers.get("Content-Length"),
+            String(zip.length),
+          );
           const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
           let cursor = zip.readUInt32LE(end + 16);
           const entries = new Map<string, Buffer>();

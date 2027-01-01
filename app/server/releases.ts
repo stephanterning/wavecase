@@ -45,6 +45,20 @@ export async function releaseAccess(
   return { ...row, owner, tracks };
 }
 
+export async function releaseAccessByPath(
+  request: Request,
+  artist: string,
+  release: string,
+) {
+  const [row] = await db
+    .select({ id: releases.id })
+    .from(releases)
+    .innerJoin(artists, eq(releases.artistId, artists.id))
+    .where(and(eq(artists.slug, artist), eq(releases.slug, release)));
+  if (!row) throw new Response("Release not found", { status: 404 });
+  return releaseAccess(request, row.id);
+}
+
 export async function storeArtwork(file: Upload) {
   const key = await storeUpload(file, { limit: 10 * 1024 * 1024 });
   try {

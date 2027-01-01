@@ -37,7 +37,9 @@ export async function trackPage(request: Request, params: Params) {
       description: access.track.description,
       cover: !!access.track.cover,
       coverRevision: access.track.cover ? hash(access.track.cover) : null,
-      ...(access.owner ? { artistId: access.track.artistId } : {}),
+      ...(access.owner
+        ? { artistId: access.track.artistId, createdAt: access.track.createdAt }
+        : {}),
     },
     artistUrl: artist
       ? access.owner
@@ -64,6 +66,7 @@ export async function trackPage(request: Request, params: Params) {
       ...(access.owner
         ? {
             position: v.position,
+            uploadedAt: v.uploadedAt,
             filename: v.filename,
             error: v.error,
             download: v.download,

@@ -12,9 +12,9 @@ import { z } from "zod";
 import { db } from "../server/db";
 import { releaseEvents } from "../server/schema";
 import { directory, mediaArtwork, releaseAccess } from "../server/releases";
-import { sameOrigin } from "../server/security";
+import { hash, sameOrigin } from "../server/security";
 import { limitedBody } from "../server/request";
-import { downloadRelease } from "../server/release-download";
+import { downloadRelease, releasePackage } from "../server/release-download";
 export async function action({ request, params }: ActionFunctionArgs) {
   sameOrigin(request);
   rejectPreviewMutation(request);
@@ -58,23 +58,33 @@ export async function action({ request, params }: ActionFunctionArgs) {
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const data = await releaseAccess(request, params.id!);
   if (params.kind === "download-info") {
-    if (
-      !data.release.published ||
-      !data.release.audioEnabled ||
-      !data.release.cover
-    )
-      throw new Response("Downloads unavailable", { status: 403 });
-    const selection = new URL(request.url).searchParams.get("track");
-    const selected = data.tracks.filter(
-      (t) => t.original && t.playback && (!selection || t.id === selection),
-    );
-    return Response.json(
-      await downloadDetails(
+    const query = new URL(request.url).searchParams;
+    const snapshot = releasePackage(data, query.get("track"));
+    const formatDetails = () =>
+      downloadDetails(
         directory(),
-        selected.map((t) => t.original!),
-        data.release.cover,
-      ),
-      { headers: { "Cache-Control": "private, no-store" } },
+        snapshot.included.map(({ original }) => original!),
+        snapshot.cover,
+      );
+    const headers = { "Cache-Control": "private, no-store" };
+    if (!query.has("package"))
+      return Response.json(await formatDetails(), { headers });
+    const trackInfo = ({
+      id,
+      title,
+      position,
+    }: (typeof snapshot.included)[number]) => ({ id, title, position });
+    return Response.json(
+      {
+        available: snapshot.available.map(trackInfo),
+        included: snapshot.included.map(trackInfo),
+        total: data.tracks.length,
+        revision: snapshot.revision,
+        formats: snapshot.revision
+          ? await formatDetails().catch(() => null)
+          : null,
+      },
+      { headers },
     );
   }
   if (params.kind === "cover" || params.kind === "artwork.jpg") {
@@ -94,11 +104,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   }
   if (params.kind !== "audio" || !data.release.audioEnabled)
     throw new Response("Audio unavailable", { status: 404 });
-  const track = data.tracks.find(
-    (t) => t.id === new URL(request.url).searchParams.get("track"),
-  );
+  const query = new URL(request.url).searchParams;
+  const track = data.tracks.find((t) => t.id === query.get("track"));
   if (!track?.playback)
     throw new Response("Audio unavailable", { status: 404 });
+  const revision = hash(track.playback);
+  if (query.has("source") && query.get("source") !== revision)
+    throw new Response("Audio changed. Reload this release.", { status: 409 });
   const streamed = await (
     track.playback.endsWith(".mp3") ? releaseMp3Response : streamResponse
   )(request, directory(), track.playback);
@@ -113,6 +125,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       ? "audio/mpeg"
       : "audio/mp4",
     "Accept-Ranges": "bytes",
+    ETag: `"${revision}"`,
     "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff",
   });

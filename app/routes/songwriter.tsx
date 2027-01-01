@@ -1,5 +1,6 @@
 import { ReleaseCardContent } from "../components/release-card-content";
 import { PublicLink } from "../components/public-links";
+import { OpenInApp } from "../components/open-in-app";
 import { asc, eq, sql } from "drizzle-orm";
 import {
   useLoaderData,
@@ -73,6 +74,7 @@ export default function SongwriterPage() {
   const data = useLoaderData<typeof loader>();
   return (
     <section className="artist-page">
+      <OpenInApp url={data.canonical} />
       <p className="eyebrow">Songwriter</p>
       <h1>{data.name}</h1>
       <h2>Releases</h2>

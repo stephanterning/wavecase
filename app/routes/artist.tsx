@@ -2,6 +2,7 @@ import { ownsArtist } from "../server/ownership";
 import { ReleaseCardContent } from "../components/release-card-content";
 import { isPreview } from "../server/preview";
 import { PublicLink } from "../components/public-links";
+import { OpenInApp } from "../components/open-in-app";
 import { releasePath } from "../domain/releases";
 import {
   useLoaderData,
@@ -58,6 +59,7 @@ export default function ArtistPage() {
   const d = useLoaderData<typeof loader>();
   return (
     <section className="artist-page">
+      {!d.preview && <OpenInApp url={d.canonical} />}
       {d.owner && !d.preview && (
         <PublicLink to={`/artist-profiles/${d.artist.id}`}>
           Back to editing

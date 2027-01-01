@@ -1,6 +1,7 @@
 import { ArtworkBackdrop } from "../components/artwork-backdrop";
 import { isPreview } from "../server/preview";
 import { PublicLink } from "../components/public-links";
+import { OpenInApp } from "../components/open-in-app";
 import {
   DownloadDialog,
   DownloadEmail,
@@ -19,21 +20,10 @@ import {
   type LoaderFunctionArgs,
   type MetaFunction,
 } from "react-router";
-import { and, eq } from "drizzle-orm";
-import { db } from "../server/db";
-import { artists, releases } from "../server/schema";
-import { publicRelease, releaseAccess } from "../server/releases";
+import { publicRelease, releaseAccessByPath } from "../server/releases";
 import { origin } from "../server/security";
 export async function loader({ request, params }: LoaderFunctionArgs) {
-  const [row] = await db
-    .select({ id: releases.id })
-    .from(releases)
-    .innerJoin(artists, eq(releases.artistId, artists.id))
-    .where(
-      and(eq(artists.slug, params.artist!), eq(releases.slug, params.release!)),
-    );
-  if (!row) throw new Response("Release not found", { status: 404 });
-  const d = await releaseAccess(request, row.id);
+  const d = await releaseAccessByPath(request, params.artist!, params.release!);
   const data = publicRelease(d);
   return {
     ...data,
@@ -184,6 +174,7 @@ export default function ReleasePage() {
           )}
         </div>
         <div className="release-content">
+          {d.release.published && !d.preview && <OpenInApp url={d.canonical} />}
           <p className="eyebrow">
             {d.release.kind}
             {d.release.metadata.releaseDate &&
